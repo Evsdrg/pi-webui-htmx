@@ -883,7 +883,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			terminals, terminalIdle = s.terminals.Limits()
 		}
 		writeJSON(w, encoding, 200, map[string]any{
-			"version": 1, "piBaseline": "1.5.0",
+			"version": 1, "piBaseline": "1.7.0",
 			"methods":          SupportedMethods,
 			"persistentDedup":  true,
 			"extensionDialogs": "interactive",

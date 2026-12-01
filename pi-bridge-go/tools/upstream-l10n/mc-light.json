@@ -1,0 +1,17 @@
+{
+  "CTX_REDUCE_LIGHT_DESCRIPTION": [
+    "将已提取后续所需信息、可以移出活跃上下文的内容标记为释放。释放操作把内容排入队列，Magic Context 决定清空时机，此前内容仍可读。最新标记受保护，近期输出的清空延后到离开保护范围后应用；清空后归档，较新项留 [dropped §N§]，较旧项归档后移除，可用 ctx_expand(tag=N) 取回。后续继续编辑的文件保留，找到它的 grep 可以释放。释放已用完的读取、检索和输出，已据此行动的构建/测试结果，重复转储和已提取信息的粘贴内容；保留用户消息、自己的文字、仍待解决错误、原始证据和可能重要的原话。逐项核对标记内容，按实际需要的小范围释放。范围格式：\"3-5\"、\"1,2,9\"、\"1-5,8,12-15\"。"
+  ],
+  "CTX_EXPAND_LIGHT_DESCRIPTION": [
+    "用 tag=N 恢复单项：N 取自 §N§ 或释放占位中的标记号，用于定位对应文本或带完整输入输出的工具调用。message=N 和 start/end 是历史/检索中的整条消息序号，按目标对象选择对应参数。用 ctx_expand(start, end) 恢复 <session-history> 标题背后或 ctx_search 命中附近的原始对话，返回 [N] U:/A: 行，约 15K token 上限；区间过大时返回头部并告知继续位置。verbose=true 逐条列出带逐部分预览的消息；message=N 完整返回该消息，包括用 ctx_reduce 释放的工具输出。最后分段之后是活跃尾部，直接阅读。"
+  ],
+  "CTX_NOTE_LIGHT_DESCRIPTION": [
+    "会话笔记是待跟进事项：打算回头处理的工作及其发现，用户要求记笔记时总是适用。接下来几步和正在执行的计划用 todowrite；持久事实用记忆。首行为标题（不足 80 字符）。write 保存；read 列出各行，note_ids 取正文；update 修改一条；dismiss 撤掉 1–50 条。工作落地或放弃时撤掉笔记，保持队列可读。 surface_condition 用于搁置笔记，直到外部检查证实仓库文件、git、GitHub 或网页上的条件成立。"
+  ],
+  "CTX_MEMORY_LIGHT_DESCRIPTION": [
+    "项目的持久事实，与项目中的智能体共享，并持续保留数月；活跃项已在 <project-memory> 中以 `#id: fact` 呈现。学到跨轮仍需、值得免去重复查找的规则、架构事实、约束、配置值或命名约定时写一条独立事实，尤其是费了多轮才找到的内容。带证据的待跟进事项用 ctx_note。action、content、category、ids 每次调用都传：write 填 content/category 且 ids=[]；update 传一个 id、content 和目标类别；archive/get 的 content 传空字符串、category 传任一有效类别；archive 可带 reason；merge 传同一类别的至少两个 id、content 和共同类别；get 每批 1–20 个，更多时分批。"
+  ],
+  "CTX_SEARCH_LIGHT_DESCRIPTION": [
+    "搜索上下文之外的档案：未注入 <project-memory> 的记忆、压缩对话、提交和笔记。query 用自然语言问题，并带确切词项，例如「OpenCode 源码路径在哪里」「为何选择 SQLite 而非 postgres」「dreamer 租约如何工作」。sources 省略则搜全部：memory（规则、约定）、message（压缩对话，命中序号供 ctx_expand 使用）、git_commit（何时修改）、primer（dreamer 从重复问题提炼的可复用项目问答）、note（搁置的待跟进项）。只给记忆 id（`#7234`）时直接取回。from/to 为所有来源限定含端点的 UTC 日期范围。"
+  ]
+}

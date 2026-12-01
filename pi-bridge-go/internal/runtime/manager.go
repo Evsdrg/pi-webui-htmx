@@ -1140,7 +1140,7 @@ func launch(cfg Config, cwd, file string) (*Worker, error) {
 	}
 	cmd := exec.Command(cfg.Binary, args...)
 	cmd.Dir = cwd
-	env := append(append(os.Environ(), cfg.Env...), "PI_CODING_AGENT_DIR="+cfg.AgentDir, "PI_OFFLINE=1", "PI_TELEMETRY=0")
+	env := append(append(os.Environ(), cfg.Env...), "PI_CODING_AGENT_DIR="+cfg.AgentDir, "PI_OFFLINE=1")
 	navResultPath := ""
 	if cfg.NavigateExt != "" && cfg.NavigateResultDir != "" {
 		// 每个 worker 一份结果文件：并发 worker 共用一份会互相覆盖。

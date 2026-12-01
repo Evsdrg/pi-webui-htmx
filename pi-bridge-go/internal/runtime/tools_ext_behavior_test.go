@@ -44,6 +44,7 @@ const startEvent = { type: "before_agent_start", systemPrompt: "", systemPromptO
 await fire("before_agent_start", startEvent);
 await fire("before_agent_start", startEvent);
 out.guidelines = options.toolGuidelines;
+out.promptGuidelines = options.promptGuidelines;
 const bare = { selectedTools: ["read"] };
 await fire("before_agent_start", { type: "before_agent_start", systemPrompt: "", systemPromptOptions: bare });
 out.bareGuidelines = bare.toolGuidelines ?? null;
@@ -53,15 +54,16 @@ console.log(JSON.stringify(out));
 `
 
 type toolsExtResult struct {
-	BashMissing    map[string]any      `json:"bashMissing"`
-	BashNull       map[string]any      `json:"bashNull"`
-	BashExplicit   map[string]any      `json:"bashExplicit"`
-	Powershell     map[string]any      `json:"powershell"`
-	Nested         map[string]any      `json:"nested"`
-	Read           map[string]any      `json:"read"`
-	Guidelines     map[string][]string `json:"guidelines"`
-	BareGuidelines map[string][]string `json:"bareGuidelines"`
-	Threw          *string             `json:"threw"`
+	BashMissing      map[string]any      `json:"bashMissing"`
+	BashNull         map[string]any      `json:"bashNull"`
+	BashExplicit     map[string]any      `json:"bashExplicit"`
+	Powershell       map[string]any      `json:"powershell"`
+	Nested           map[string]any      `json:"nested"`
+	Read             map[string]any      `json:"read"`
+	Guidelines       map[string][]string `json:"guidelines"`
+	BareGuidelines   map[string][]string `json:"bareGuidelines"`
+	PromptGuidelines []string            `json:"promptGuidelines"`
+	Threw            *string             `json:"threw"`
 }
 
 func runToolsExtHarness(t *testing.T) toolsExtResult {
@@ -138,5 +140,33 @@ func Test工具集扩展提醒长任务指定超时(t *testing.T) {
 	}
 	if r.BareGuidelines == nil || len(r.BareGuidelines["bash"]) != 2 {
 		t.Fatalf("没有原有准则时也应建出两条 bash 准则: %v", r.BareGuidelines)
+	}
+}
+
+// Test工具集扩展写出可执行的正确用法 钉住三条独立证据：
+// ① 会话曾把「尚未发起的调用」误报成客户端拒绝，规则要按真实结果收尾；
+// ② edit 的 oldText 多因凭空写缩进而找不到，必须从 read 原文复制并保证唯一；
+// ③ codemode 的多行命令要保留 heredoc 的换行、引号、反斜杠和字面 ${...}。
+func Test工具集扩展写出可执行的正确用法(t *testing.T) {
+	r := runToolsExtHarness(t)
+	if len(r.PromptGuidelines) != 1 {
+		t.Fatalf("通用收尾准则应只有一条且重复注入不重复: %q", r.PromptGuidelines)
+	}
+	for _, token := range []string{"实际返回的结果", "尚未发起", "待执行", "继续调用"} {
+		if !strings.Contains(r.PromptGuidelines[0], token) {
+			t.Errorf("收尾准则缺少 %q: %q", token, r.PromptGuidelines[0])
+		}
+	}
+	edit := strings.Join(r.Guidelines["edit"], "\n")
+	for _, token := range []string{"read", "oldText", "逐字复制", "唯一", "扩大上下文"} {
+		if !strings.Contains(edit, token) {
+			t.Errorf("edit 准则缺少 %q: %q", token, edit)
+		}
+	}
+	code := strings.Join(r.Guidelines["codemode"], "\n")
+	for _, token := range []string{"String.raw`python3 - <<'PY'", `const dollar = "$"`, "Promise.allSettled", "status", "value", "reason"} {
+		if !strings.Contains(code, token) {
+			t.Errorf("codemode 准则缺少可执行示例片段 %q: %q", token, code)
+		}
 	}
 }

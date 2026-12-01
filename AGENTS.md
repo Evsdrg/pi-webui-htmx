@@ -16,9 +16,11 @@
 ## 固定环境
 
 - Go 1.27.1（`go.mod`）；Node ≥ 20.19，pnpm 11.22（`packageManager` 锁定）
-- Pi：`pi --mode rpc`，开发基准 1.5.0（协议 v1；2026-10-15 由 0.87.1 升级到 1.2.0、2026-10-18 到 1.3.0、2026-10-28 到 1.4.0、2026-11-08 到 1.5.0，桥的
-  RPC 命令面、CLI 参数、扩展钩子与会话事件均无变化；1.5.0 改写了系统提示词的 8 处措辞，
-  已同步 `~/.pi/agent/extensions/zh-system-prompt.ts` 的词典，capabilities 的 `piBaseline` 随之更新）
+- Pi：`pi --mode rpc`，开发基准 1.7.0（协议 v1；2026-12-01 由 1.5.2 升级）。
+  本机 MC 基准 0.49.93，pi-goal-x 基准 0.35.5；升级前后用断网、回环固定响应验证 RPC 与提示词。
+  系统提示词汉化补丁位于 `pi-bridge-go/tools/upstream-l10n/`，不修改协议标记；
+  agent 的 npm 树只装 MC/goal 等插件，Pi 本体由全局宿主提供，避免重复类与初始化。
+  本机 `cacheWarming` 显式保持 `streaming`，避免新版默认 idle 改变内存对照。
 - 本机生产：以 systemd 服务运行，绑在私有组网（EasyTier）地址上，浏览器经组网
   **直连 http**（2026-10-15 由「caddy 网关反代终止 TLS」改为本地直连，网关已停用；
   具体地址属部署细节，不写进仓库）。因此访问是**非安全上下文**——`crypto.randomUUID`、

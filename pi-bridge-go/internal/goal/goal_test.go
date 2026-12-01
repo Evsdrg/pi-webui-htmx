@@ -223,6 +223,31 @@ func Test汉化覆盖插件真实文案(t *testing.T) {
 		{"Keep current tasks", "保留当前任务"},
 		{"Write your own answer...", "自行填写答案…"},
 		{"Evidence for task t2", "任务 t2 的证据"},
+		// 0.35.4 起文案改用 {command}/{draft}/{direct}/{count} 占位符渲染。
+		// 命令被改名或缺失时，渲染结果不再是 /goal-focus 等固定串，
+		// 旧模板会漏翻；下面锁住这些占位符形态。
+		{"goal: unfocused [3 open] - /focus", "目标：未聚焦（3 个进行中）· /focus"},
+		{"Goal is already paused. Use /resume to continue.", "目标已处于暂停状态。使用 /resume 继续。"},
+		{"Goal is complete. Use /draft to draft a new one, or /direct <objective> to create one immediately.", "目标已完成。用 /draft 起草一个新目标，或用 /direct <objective> 立即创建。"},
+		{"No goal is set. Use /draft to draft one, or /direct <objective> to create one immediately.", "未设置目标。用 /draft 起草一个，或用 /direct <objective> 立即创建。"},
+		{"No open goals. Use /draft to draft one, or /direct <objective> to start immediately.", "没有进行中的目标。用 /draft 起草一个，或用 /direct <objective> 立即启动。"},
+		{"A Sisyphus objective needs ordered steps with per-step done criteria. Use /s for guided drafting, or provide numbered steps (1) ..., 2) ...) in the objective.", "Sisyphus 目标需要有带每步完成判据的有序步骤。用 /s 引导式起草，或在目标描述里给出编号步骤（1) …，2) …）。"},
+		{"No objective provided. Use /goal-direct <objective>.", "未提供目标描述。使用 /goal-direct <objective>。"},
+		{"No goal is set. Use /goal or /sisyphus to draft a goal.", "未设置目标。用 /goal 或 /sisyphus 起草目标。"},
+		{"Token budget 80% used (8000/10000 tokens). Use /tweak to change or remove the budget.", "Token 预算已用 80%（8000/10000 tokens）。可用 /tweak 修改或移除预算。"},
+		{"Run /clear in an interactive session to confirm clearing: g1 | 整理仓库", "请在交互式会话中运行 /clear 以确认清除：g1 | 整理仓库"},
+		{"Remove 2 stale lock(s) and refresh the pool snapshot?", "移除 2 个陈旧锁并刷新目标池快照？"},
+		{"Provider network errors persisted after all recovery attempts. Goal paused. Use /goal-resume when the provider works again.", "多次恢复尝试后供应商网络错误仍然存在。目标已暂停。待供应商恢复后用 /goal-resume 继续。"},
+		// 命令可能被配置改名，uiCommandHint 的回退句含空格，仍应整体捕获。
+		{"Goal is already paused. Use /goal-settings controls to enable goal-resume to continue.", "目标已处于暂停状态。使用 /goal-settings controls to enable goal-resume 继续。"},
+		{"Goal stalled: no activity for 1 minute.", "目标停滞：已 1 分钟无活动。"},
+		{"Provider network error. Retrying the goal in 30s (recovery 2/5).", "供应商网络错误。将在 30 秒后重试该目标（recovery 2/5）。"},
+		// 目标选择框一行：status/mode 仍是英文原文（插件靠它解析），只译显示。
+		{"* g1 | budget limited | goal | 整理仓库", "* g1 | 预算受限 | 普通目标 | 整理仓库"},
+		{"  g2 | sisyphus running | sisyphus | 目标二 /x", "  g2 | 有序步骤 进行中 | 有序步骤 | 目标二 /x"},
+		// 多行结果：旧模板没有 (?s)，跨行匹配失败；repair 还新增了 Backup 行。
+		{"goal-refresh: re-read caches from disk — 2 change(s):\n  - pool: 1 goal(s) added — g9\n  - ledger: 3 -> 4 events", "goal-refresh：已从磁盘重读缓存 —— 2 处变更：\n  - pool: 1 goal(s) added — g9\n  - ledger: 3 -> 4 events"},
+		{"goal-recovery repair: 2 operation(s) applied.\n  - removed stale lock a.lock\n  - refreshed pool snapshot (1 orphaned entry dropped)\nBackup: /tmp/.pi/goals/.recovery-backup/2026", "goal-recovery repair：已应用 2 项操作。\n  - removed stale lock a.lock\n  - refreshed pool snapshot (1 orphaned entry dropped)\n备份：/tmp/.pi/goals/.recovery-backup/2026"},
 	}
 	for _, c := range cases {
 		got, ok := translateText(c.in)

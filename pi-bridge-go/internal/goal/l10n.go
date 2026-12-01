@@ -250,13 +250,12 @@ var exactTranslations = map[string]string{
 	"Select auditor model":       "选择审计器模型",
 	"Set auditor provider/model": "设置审计器 provider/model",
 	"Filter auditor models (provider/id/name; blank = all)": "筛选审计器模型（provider/id/name；留空 = 全部）",
-	"Resume paused goal?":                                      "恢复已暂停的目标？",
-	"Clear goal?":                                              "清除目标？",
-	"Pause which open goal?":                                   "暂停哪个进行中的目标？",
-	"Resume or focus open goal":                                "恢复或聚焦进行中的目标",
-	"Clear which open goal?":                                   "清除哪个进行中的目标？",
-	"Tweak which open goal?":                                   "微调哪个进行中的目标？",
-	"Remove stale locks and refresh the pool snapshot?":        "移除陈旧锁并刷新目标池快照？",
+	"Resume paused goal?":       "恢复已暂停的目标？",
+	"Clear goal?":               "清除目标？",
+	"Pause which open goal?":    "暂停哪个进行中的目标？",
+	"Resume or focus open goal": "恢复或聚焦进行中的目标",
+	"Clear which open goal?":    "清除哪个进行中的目标？",
+	"Tweak which open goal?":    "微调哪个进行中的目标？",
 	"Files are backed up to .pi/goals/.recovery-backup first.": "文件会先备份到 .pi/goals/.recovery-backup。",
 	"Resume the existing draft":                                "恢复现有草稿",
 	"Replace it with a new draft":                              "用新草稿替换",
@@ -273,14 +272,14 @@ var exactTranslations = map[string]string{
 	"Bypass the auditor and mark the goal complete now.":       "绕过审计器并立即将目标标记为完成。",
 	"Resume work on the goal. It stays active; the audit will not run this turn.": "继续该目标的工作。目标保持进行中；本轮不会运行审计。",
 	"Goal owned by another session. Use /goal-resume to take ownership.":          "目标归属另一会话。使用 /goal-resume 取得所有权。",
-	"No objective provided. Use ": "未提供目标描述。使用 ",
 }
 
 // templateRules 是有插值的文案规则，按顺序匹配（先具体后宽泛）。
 var templateRules = []templateRule{
-	// setStatus：goal: unfocused [N open] - /goal-focus
-	rule(`^goal: unfocused \[(\d+) open\] - /goal-focus$`, func(m []string) string {
-		return fmt.Sprintf("目标：未聚焦（%s 个进行中）· /goal-focus", m[1])
+	// setStatus：goal: unfocused [N open] - {command}
+	// 0.35.4 把命令改成插值（命令可被 /goal-settings 改名），不再固定为 /goal-focus。
+	rule(`^goal: unfocused \[(\d+) open\] - (.*)$`, func(m []string) string {
+		return fmt.Sprintf("目标：未聚焦（%s 个进行中）· %s", m[1], m[2])
 	}),
 	// 未聚焦目标汇总
 	rule(`^No goal is focused in this session\. (\d+) open goals? exist in the goal pool\..*$`, func(m []string) string {
@@ -293,9 +292,9 @@ var templateRules = []templateRule{
 	rule(`^Failed to archive completed goal: (.+)\. The complete record remains at (.+)\.$`, func(m []string) string {
 		return fmt.Sprintf("归档已完成目标失败：%s。完整记录仍保留在 %s。", m[1], m[2])
 	}),
-	// Token 预算提醒
-	rule(`^Token budget (\d+)% used \((\d+)/(\d+) tokens\)\. Use /goal-tweak to change or remove the budget\.$`, func(m []string) string {
-		return fmt.Sprintf("Token 预算已用 %s%%（%s/%s tokens）。可用 /goal-tweak 修改或移除预算。", m[1], m[2], m[3])
+	// Token 预算提醒（0.35.4：提示命令改为插值）
+	rule(`^Token budget (\d+)% used \((\d+)/(\d+) tokens\)\. Use (.+?) to change or remove the budget\.$`, func(m []string) string {
+		return fmt.Sprintf("Token 预算已用 %s%%（%s/%s tokens）。可用 %s 修改或移除预算。", m[1], m[2], m[3], m[4])
 	}),
 	// 停滞
 	rule(`^Goal stalled: no activity for (\d+) minutes?\.$`, func(m []string) string {
@@ -304,6 +303,10 @@ var templateRules = []templateRule{
 	// 网络错误重试
 	rule(`^Provider network error\. Retrying the goal in (\d+)s \((.+)\)\.$`, func(m []string) string {
 		return fmt.Sprintf("供应商网络错误。将在 %s 秒后重试该目标（%s）。", m[1], m[2])
+	}),
+	// 网络错误重试耗尽（0.35.4：结论改为已暂停，命令改为插值）
+	rule(`^Provider network errors persisted after all recovery attempts\. Goal paused\. Use (.+?) when the provider works again\.$`, func(m []string) string {
+		return fmt.Sprintf("多次恢复尝试后供应商网络错误仍然存在。目标已暂停。待供应商恢复后用 %s 继续。", m[1])
 	}),
 	// 调度停止 / 检查点拒绝
 	rule(`^Goal scheduling stopped: (.+)$`, func(m []string) string {
@@ -342,6 +345,32 @@ var templateRules = []templateRule{
 	rule(`^Replacing the active draft with a new (.+)\.$`, func(m []string) string {
 		return fmt.Sprintf("正在用新的%s替换活动草稿。", m[1])
 	}),
+	// 命令类提示（0.35.4 起命令名改为 {command}/{draft}/{direct} 插值，
+	// 可被 /goal-settings 改名，因此按任意命令片段捕获，含多词回退提示）。
+	rule(`^Goal is already paused\. Use (.+?) to continue\.$`, func(m []string) string {
+		return fmt.Sprintf("目标已处于暂停状态。使用 %s 继续。", m[1])
+	}),
+	rule(`^Goal is complete\. Use (.+?) to draft a new one, or (.+?) <objective> to create one immediately\.$`, func(m []string) string {
+		return fmt.Sprintf("目标已完成。用 %s 起草一个新目标，或用 %s <objective> 立即创建。", m[1], m[2])
+	}),
+	rule(`^No goal is set\. Use (.+?) to draft one, or (.+?) <objective> to create one immediately\.$`, func(m []string) string {
+		return fmt.Sprintf("未设置目标。用 %s 起草一个，或用 %s <objective> 立即创建。", m[1], m[2])
+	}),
+	rule(`^No goal is set\. Use (.+?) to draft one, or (.+?) <objective> to start immediately\.$`, func(m []string) string {
+		return fmt.Sprintf("未设置目标。用 %s 起草一个，或用 %s <objective> 立即启动。", m[1], m[2])
+	}),
+	rule(`^No open goals\. Use (.+?) to draft one, or (.+?) <objective> to start immediately\.$`, func(m []string) string {
+		return fmt.Sprintf("没有进行中的目标。用 %s 起草一个，或用 %s <objective> 立即启动。", m[1], m[2])
+	}),
+	rule(`^No goal is set\. Use (.+?) or (.+?) to draft a goal\.$`, func(m []string) string {
+		return fmt.Sprintf("未设置目标。用 %s 或 %s 起草目标。", m[1], m[2])
+	}),
+	rule(`^A Sisyphus objective needs ordered steps with per-step done criteria\. Use (.+?) for guided drafting, or provide numbered steps \(1\) \.\.\., 2\) \.\.\.\) in the objective\.$`, func(m []string) string {
+		return fmt.Sprintf("Sisyphus 目标需要有带每步完成判据的有序步骤。用 %s 引导式起草，或在目标描述里给出编号步骤（1) …，2) …）。", m[1])
+	}),
+	rule(`^No objective provided\. Use (.+)\.$`, func(m []string) string {
+		return "未提供目标描述。使用 " + m[1] + "。"
+	}),
 	// 设置项对话框
 	rule(`^Set (.+)$`, func(m []string) string {
 		return "设置 " + m[1]
@@ -352,13 +381,14 @@ var templateRules = []templateRule{
 	rule(`^Completion auditor \(currently (.+)\)$`, func(m []string) string {
 		return fmt.Sprintf("完成审计器（当前 %s）", auditStateCN(m[1]))
 	}),
-	// goal-refresh
-	rule(`^goal-refresh: re-read caches from disk — (\d+) change\(s\):\n?(.*)$`, func(m []string) string {
+	// goal-refresh（多行结果：RE2 需要 (?s) 才能跨行匹配）
+	rule(`(?s)^goal-refresh: re-read caches from disk — (\d+) change\(s\):\n(.*)$`, func(m []string) string {
 		return fmt.Sprintf("goal-refresh：已从磁盘重读缓存 —— %s 处变更：\n%s", m[1], m[2])
 	}),
-	// goal-recovery repair
-	rule(`^goal-recovery repair: (\d+) operation\(s\) applied\.\n?(.*)$`, func(m []string) string {
-		return fmt.Sprintf("goal-recovery repair：已应用 %s 项操作。\n%s", m[1], m[2])
+	// goal-recovery repair（多行结果 + 末尾 Backup 行；RE2 需要 (?s)）
+	rule(`(?s)^goal-recovery repair: (\d+) operation\(s\) applied\.\n(.*)$`, func(m []string) string {
+		body := strings.Replace(m[2], "\nBackup: ", "\n备份：", 1)
+		return fmt.Sprintf("goal-recovery repair：已应用 %s 项操作。\n%s", m[1], body)
 	}),
 	// 任务确认对话框标题
 	rule(`(?s)^Task list confirmation\n\n(.*)$`, func(m []string) string {
@@ -369,11 +399,12 @@ var templateRules = []templateRule{
 		return "任务 " + m[1] + " 的证据"
 	}),
 	// 清空命令
-	rule(`^Run /goal-clear in an interactive session to confirm clearing: (.+)$`, func(m []string) string {
-		return "请在交互式会话中运行 /goal-clear 以确认清除：" + m[1]
+	rule(`^Run (.+?) in an interactive session to confirm clearing: (.+)$`, func(m []string) string {
+		return fmt.Sprintf("请在交互式会话中运行 %s 以确认清除：%s", m[1], m[2])
 	}),
-	rule(`^No open goals\. Use /goal to draft one.*$`, func(m []string) string {
-		return "没有进行中的目标。用 /goal 起草一个，或用 /goal-direct <objective> 立即启动。"
+	// 陈旧锁确认（0.35.4：数量改为 {count} 插值）
+	rule(`^Remove (\d+) stale lock\(s\) and refresh the pool snapshot\?$`, func(m []string) string {
+		return fmt.Sprintf("移除 %s 个陈旧锁并刷新目标池快照？", m[1])
 	}),
 	// 目标选择框的一行：`{marker} {id} | {statusLabel} | {mode} | {title} {path}`
 	// （见 pi-goal-x goal-pool.ts 的 goalSelectorLabel）。marker/id/标题原样保留，

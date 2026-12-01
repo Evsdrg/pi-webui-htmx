@@ -20,30 +20,47 @@ const isTool = (tool) => tool && typeof tool.name === "string";
 
 const DEFAULT_TIMEOUT_SECONDS = 300;
 const SHELL_TOOLS = ["bash", "powershell"];
-// 措辞必须与**工具 schema 里的 timeout 说明**一致，不能再说「参数说明不适用」。
-//
-// 旧措辞是「未指定 timeout 的命令会在 300 秒后被终止（工具参数说明里的
-// 『无默认超时』在本环境不适用）」——把一处矛盾写进了提示词：模型同时看到
-// 「默认不设超时」与「300 秒后终止」，只能猜。实测这种猜是真金白银的：
-// 历史 58586 次 bash 调用里 timeout 取值散落在 17 种上（300/None/120/180/600…）。
-//
-// 现在两边说同一件事：默认 300 秒（由本扩展在 tool_call 里补齐），要更久
-// 就自己传。schema 那一侧的说明由 zh-system-prompt 的词典同步改成一致口径。
+// 模型说明、代码与错误文本里的引用保持原文；这里描述的都是可直接执行的动作。
+// 否定词在被压缩的上下文里丢失会把指令反转，因此每句先写适用条件和正确动作。
 const TIMEOUT_GUIDELINE =
   `bash/powershell 的 timeout 默认 ${DEFAULT_TIMEOUT_SECONDS} 秒（本环境已为未指定的命令自动补上）。` +
   `预计会超过 ${DEFAULT_TIMEOUT_SECONDS} 秒的命令（完整构建、全量测试、依赖安装、大文件下载等）` +
-  "必须显式传更大的 timeout（单位秒）；服务、watch 等常驻进程不要在前台等待，改用 nohup … & 放到后台。";
+  "必须显式传更大的 timeout（单位秒）；服务、watch 等常驻进程用 nohup … & 放到后台运行。";
 
-// 不要再给命令加「cd 到当前目录」的前缀。
-//
-// 为什么值得单独一条：实测 58586 次 bash 调用里 77.7% 以 `cd` 开头，其中
-// 11558 次（19.7%）cd 的目标就是会话的 cwd 本身——纯粹的重复。模型这么做
-// 是在模仿它见过的脚本，而不是因为需要：bash 工具本身就在 cwd 里执行。
-// 这不只是观感问题：每个前缀都是模型要生成的 token，也让人误以为会话正
-// 处在别的目录。
+// bash 每次从会话 cwd 启动。需要其它目录时，只在该次命令里切换。
 const CWD_GUIDELINE =
-  "bash 已经在当前工作目录里执行，不要写 `cd <当前目录> &&` 这样的前缀。" +
-  "确实要换目录时，用 `cd <目标目录> && …`（每次调用都是独立的 shell，不会留存状态）。";
+  "bash 每次从会话当前工作目录启动，直接写目标命令。" +
+  "目标目录不同，使用 `cd <目标目录> && …`；每次调用是独立 shell。";
+
+// 会话里已出现过「脚本写完后直接收尾，却称客户端拒绝」的误报；当时没有发起该调用。
+// 这条属于所有工具，而不只 codemode。状态与下一步都由实际调用和结果确定。
+const EXECUTION_GUIDELINE =
+  "报告执行状态时，以该调用实际返回的结果为准。还有待完成的操作，就继续调用对应工具；" +
+  "尚未发起的调用标为“待执行”，并写出下一步。外部拒绝的判定以对应的明确失败结果为依据，" +
+  "失败时保留工具名和原始错误。";
+
+// oldText 必须来自文件当前内容，不从已有 diff 或估计的缩进重建。
+const EDIT_GUIDELINE =
+  "oldText 从 read 返回的文件原文中逐字复制，包含缩进和换行；片段以在当前文件中唯一为准。" +
+  "出现多处时扩大上下文范围；同一文件的多处改动合并到一次 edit，oldText 区域两两分离。";
+
+// 两个示例由 offline-rpc.mjs（OFFLINE_CODEMODE_EXAMPLE=guideline）在真实沙箱里原样执行。
+// 「示例：」之后固定是六行代码。字面 `$` 的那条在 shell 一侧用单引号：双引号里的
+// ${VAR} 会被 bash 当成空变量展开，实测得到 "dpkg-query: error in show format: may not be empty string"。
+const CODEMODE_GUIDELINE = [
+  "bash 的 command 用 String.raw 的反引号模板书写：换行、单引号、双引号和反斜杠都原样保留。",
+  "命令里需要字面 `$` 时（如 `${VAR}`、`$(cmd)`），用字符串变量提供再拼接，shell 一侧用单引号。",
+  "示例：",
+  "const command = String.raw`python3 - <<'PY'",
+  'print("fixture")',
+  "PY`;",
+  "text(await tools.bash({ command, timeout: 300 }));",
+  'const dollar = "$";',
+  "text(await tools.bash({ command: String.raw`printf '%s\\n' '${dollar}{HOME}'` }));",
+  "Promise.allSettled 的结果逐项读取 status、value 或 reason。",
+].join("\n");
+
+const TOOL_GUIDELINES = { edit: EDIT_GUIDELINE, codemode: CODEMODE_GUIDELINE };
 
 export default function bridgeToolset(pi) {
   const apply = () => {
@@ -73,6 +90,12 @@ export default function bridgeToolset(pi) {
     // 硬套过去会让模型按 bash 的语义写 PowerShell。
     const bashRules = (guidelines.bash ??= []);
     if (!bashRules.includes(CWD_GUIDELINE)) bashRules.push(CWD_GUIDELINE);
+    for (const [name, rule] of Object.entries(TOOL_GUIDELINES)) {
+      const rules = (guidelines[name] ??= []);
+      if (!rules.includes(rule)) rules.push(rule);
+    }
+    const promptRules = (options.promptGuidelines ??= []);
+    if (!promptRules.includes(EXECUTION_GUIDELINE)) promptRules.push(EXECUTION_GUIDELINE);
   });
 
   // tool_call 处理器抛错会让 Pi 拦下这次调用，所以只在输入形态确定时改写。
