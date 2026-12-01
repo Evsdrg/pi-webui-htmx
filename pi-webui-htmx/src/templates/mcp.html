@@ -10,7 +10,6 @@
     <button class="config-btn" type="button" data-action="mcp-probe">探测连接</button>
   </div>
 </div>
-<p class="config-note">清单来自桥所在机器的全局 <code>mcp.json</code>。连接状态需要点「探测连接」才会读取——这一步会真实启动或连接每台服务器，可能耗时数十秒。</p>
 {{if .Note}}<p class="config-note mcp-note">{{.Note}}</p>{{end}}
 {{if .Errors}}
 <div class="mcp-errors">

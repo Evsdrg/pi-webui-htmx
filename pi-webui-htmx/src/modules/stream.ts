@@ -195,14 +195,6 @@ function todoList(args: Record<string, unknown>): HTMLElement | null {
   return list;
 }
 
-// toolDetailSeed 是工具行刚创建时展开详情的初始内容：展开即可看到完整调用
-// （bash 全文命令 / 文件路径），而不是一句占位符。
-function toolDetailSeed(toolName: string, args: Record<string, unknown>): string {
-  if (toolName === 'bash') return text(args.command) || '工具已开始执行';
-  const path = text(args.path);
-  return path || '工具已开始执行';
-}
-
 // 展开详情分成两块：调用本身（命令/路径）与输出。早先只有一块，输出一到
 // 就把命令覆盖掉——运行期展开看不到自己跑了什么，与历史侧同一个毛病。
 // 没有可识别参数的工具（参数不是 command/path）不给命令块，只显示输出。
@@ -430,7 +422,7 @@ export class LiveView {
       head.textContent = command; row.append(head);
     }
     const detail = document.createElement('pre'); detail.className = 'tool-detail tool-output';
-    detail.textContent = command ? '' : toolDetailSeed(name, args);
+    detail.textContent = command ? '' : '工具已开始执行';
     row.append(detail);
     // todowrite 展开即见清单：实时回合里「模型在做什么」是用户最想知道的事，
     // 而工具结果是同一份 JSON 数组的文本。这里按入参渲染，不依赖结果到达。
@@ -539,10 +531,13 @@ export class LiveView {
     }
     row.dataset.state = 'done';
     row.dataset.ok = event.isError === true ? 'false' : 'true';
-    // 失败数要立刻反映到所属聚合组的标题上：折叠态看不到组内，
-    // 失败若只藏在内部，用户根本不会知道。
-    const run = this.run;
-    if (run?.group && run.rows.includes(row)) this.refreshGroupTitle(run.group, run.rows);
+    // 失败数要立刻反映到所属聚合组的标题上：按 DOM 归属查找，即使并行工具之后
+    // 已被别的工具或正文打断 this.run，先前归组的失败仍能准确更新。
+    const group = row.closest<HTMLElement>('.tool-group');
+    if (group) {
+      const rows = Array.from(group.querySelectorAll<HTMLElement>(':scope > .tool-group-body > .tool-call'));
+      this.refreshGroupTitle(group, rows);
+    }
   }
   private append(delta: string): void {
     if (!delta || this.truncated) return;
@@ -577,20 +572,36 @@ export class LiveView {
     if (this.mdTimer !== undefined) return;
     this.mdTimer = setTimeout(() => { this.mdTimer = undefined; void this.renderLiveMarkdown(); }, LIVE_MARKDOWN_INTERVAL_MS);
   }
-  private async renderLiveMarkdown(): Promise<void> {
-    const el = this.text;
-    if (!el || !el.isConnected) return;
-    if (this.textRaw.length > LIVE_MARKDOWN_LIMIT || this.textRaw.trim() === '') return;
-    if (this.mdRenderedFor === this.textRaw.length) return;
-    const source = this.textRaw;
+  private async renderMarkdownBlock(
+    target: HTMLElement | null,
+    source: string,
+    renderedFor: number,
+    stillCurrent: () => boolean,
+    reschedule: () => void,
+    markRendered: (length: number) => void,
+  ): Promise<void> {
+    if (!target || !target.isConnected) return;
+    if (source.length > LIVE_MARKDOWN_LIMIT || !source.trim()) return;
+    if (renderedFor === source.length) return;
     try {
       const { safeMarkdown } = await import('./markdown');
-      // 渲染期间可能已经切段或追加：只有仍是同一段、源未变时才写回。
-      if (this.text !== el || !el.isConnected || this.textRaw !== source) { this.scheduleLiveMarkdown(); return; }
-      el.innerHTML = await safeMarkdown(source);
-      for (const link of el.querySelectorAll('a')) link.rel = 'noopener noreferrer';
-      this.mdRenderedFor = source.length;
-    } catch { /* 渲染失败保持纯文本；后续 flush 会继续用纯文本路径。 */ }
+      if (!stillCurrent()) { reschedule(); return; }
+      const html = await safeMarkdown(source);
+      if (!stillCurrent()) { reschedule(); return; }
+      target.innerHTML = html;
+      for (const link of target.querySelectorAll('a')) link.rel = 'noopener noreferrer';
+      markRendered(source.length);
+    } catch { /* 渲染失败保持纯文本；后续增量会继续走纯文本路径。 */ }
+  }
+  private renderLiveMarkdown(): Promise<void> {
+    const el = this.text;
+    const source = this.textRaw;
+    return this.renderMarkdownBlock(
+      el, source, this.mdRenderedFor,
+      () => this.text === el && !!el?.isConnected && this.textRaw === source,
+      () => this.scheduleLiveMarkdown(),
+      (n) => { this.mdRenderedFor = n; },
+    );
   }
   private appendThinking(delta: string): void {
     if (!delta) return;
@@ -661,19 +672,14 @@ export class LiveView {
     this.thinkTimer = setTimeout(() => { this.thinkTimer = undefined; void this.renderThinkMarkdown(); }, LIVE_MARKDOWN_INTERVAL_MS);
   }
   // renderThinkMarkdown 把当前思考块的源整段渲染（节流后的尾沿调用）。
-  // 与正文段一致：渲染期间源若已变化或块已换/移除，就重排一次而不是写回。
-  private async renderThinkMarkdown(): Promise<void> {
+  private renderThinkMarkdown(): Promise<void> {
     const el = this.thinkEl;
-    if (!el || !el.isConnected) return;
     const source = this.thinkRaw;
-    if (source.length > LIVE_MARKDOWN_LIMIT || !source.trim()) return;
-    if (this.thinkRenderedFor === source.length) return;
-    try {
-      const { safeMarkdown } = await import('./markdown');
-      if (this.thinkEl !== el || !el.isConnected || this.thinkRaw !== source) { this.scheduleThinkMarkdown(); return; }
-      el.innerHTML = await safeMarkdown(source);
-      for (const link of el.querySelectorAll('a')) link.rel = 'noopener noreferrer';
-      this.thinkRenderedFor = source.length;
-    } catch { /* 渲染失败保持纯文本；后续增量会继续走纯文本路径。 */ }
+    return this.renderMarkdownBlock(
+      el, source, this.thinkRenderedFor,
+      () => this.thinkEl === el && !!el?.isConnected && this.thinkRaw === source,
+      () => this.scheduleThinkMarkdown(),
+      (n) => { this.thinkRenderedFor = n; },
+    );
   }
 }

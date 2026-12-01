@@ -30,10 +30,14 @@ export class BridgeClient extends EventTarget {
   // 后者在非安全上下文（http://<ip> 直连）里不存在，会在构造阶段就抛异常。
   private readonly prefix = randomId();
   private sent = 0;
+  // 与桥侧 protocol.BrowserFrameLimit（8 × 12 MiB 附件 + 1 MiB 封套 = 97 MiB）对齐；
+  // 连接能力协商完成后会按 capabilities.limits.wsRequestBytes 更新。
+  private maxRequestBytes = 97 * 1024 * 1024;
 
   constructor(private readonly url: string, private readonly factory: SocketFactory = (url) => new WebSocket(url)) { super(); }
   get connected(): boolean { return this.socket?.readyState === 1; }
   get pendingCount(): number { return this.pending.size; }
+  setMaxRequestBytes(limit: number): void { if (Number.isFinite(limit) && limit > 0) this.maxRequestBytes = limit; }
 
   connect(): void {
     if (this.disposed || this.socket) return;
@@ -79,7 +83,10 @@ export class BridgeClient extends EventTarget {
     const request: Request = { version: 1, kind: 'command', requestId, method, ...(sessionId ? { sessionId } : {}), ...(params === undefined ? {} : { params }) };
     let payload: string;
     try { payload = JSON.stringify(request); } catch { return Promise.reject(new BridgeError('invalid_params', '请求内容无法编码')); }
-    if (new TextEncoder().encode(payload).length > 1024 * 1024) return Promise.reject(new BridgeError('limit_exceeded', '消息超过桥的单帧上限'));
+    // ASCII base64 占绝大多数，仅当 UTF-8 最坏长度可能越界时才做完整编码测量，避免大附件重复分配几十 MB 缓冲。
+    if (payload.length * 3 > this.maxRequestBytes && new TextEncoder().encode(payload).length > this.maxRequestBytes) {
+      return Promise.reject(new BridgeError('limit_exceeded', '消息超过桥的单帧上限'));
+    }
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);

@@ -104,7 +104,9 @@ export function startSessionIn(host: Host, cwd: string): void {
 /** 提交新建会话对话框：确认目录、切换会话，并把首条草稿/模型意图带过去。 */
 export function submitNewSession(host: Host): void {
   const cwd = el<HTMLInputElement>('cwd-input').value.trim();
-  if (!cwd || !directoryReady()) return;
+  if (!cwd) return;
+  // 输入路径被手改过尚未加载时，回车等价于点击「前往」，加载完后再回车即可确认使用。
+  if (!directoryReady()) { document.getElementById('dir-go')?.click(); return; }
   const firstDirectory = host.firstDirectory();
   const input = el<HTMLTextAreaElement>('prompt');
   const draft = firstDirectory ? input.value : '';

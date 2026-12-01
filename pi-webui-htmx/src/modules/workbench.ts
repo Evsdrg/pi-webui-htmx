@@ -5,10 +5,10 @@ import { addFiles, toWire, formatSize, WIRE_BUDGET } from './attachments';
 import type { Attachment } from './attachments';
 import type { Capabilities, EventMessage, Message, Method, WorkerInfo } from '@/types/protocol';
 import type { TopbarHost } from './topbar';
-import { closeDialog, el, openDialog } from './dom';
+import { closeDialog, el, elOrNull, openDialog } from './dom';
 import { mountFragmentRequests } from './fragment-requests';
 import { SessionScope } from './scope';
-import { relativeSocketUrl } from '../lib/url';
+import { absoluteUrl, relativeSocketUrl } from '../lib/url';
 import type { Scope } from './scope';
 
 const DIALOGS = new Set(['select','confirm','input','editor']);
@@ -113,10 +113,15 @@ export class Workbench {
   private statuses = new Map<string, string>();
   private widgets = new Map<string, { lines: string[]; placement: string }>();
   private commands: { name: string; description: string }[] = [];
+  private commandsLoaded = false;
+  private commandsLoading = -1;
+  private commandMod: typeof import('./commands') | undefined;
+  private packagesLoaded = false;
+  private mcpLoaded = false;
   private poll: ReturnType<typeof setInterval> | undefined;
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
   private historyLoading = '';
-  private historyRefreshPending = false;
+  private historyRefreshPending: { leafId: string } | null = null;
   /** renameTarget 是「重命名会话」对话框当前指向的会话 id（空表示未打开）。 */
   private renameTarget = '';
   private subscribed = '';
@@ -154,7 +159,7 @@ export class Workbench {
       if (this.abort.signal.aborted) return;
       this.workspace = new Workspace(this.bridge, (err) => this.fail(err));
       if (this.cwd) this.workspace.setCwd(this.cwd);
-    }).catch((err) => this.fail(err));
+    }).catch((err) => { if (!this.abort.signal.aborted) this.fail(err); });
     const signal = this.abort.signal;
     this.cancelSessionFragments = mountFragmentRequests(() => this.scope.epoch, signal);
     this.bridge.addEventListener('connected', () => {
@@ -195,10 +200,22 @@ export class Workbench {
         if (event.key === 'Enter' || event.key === 'Tab') { this.mention.choose(); event.preventDefault(); return; }
         if (event.key === 'Escape') { event.preventDefault(); this.mention.hide(); return; }
       }
+      if (this.commandMod?.commandsActive()) {
+        if (event.key === 'ArrowDown') { event.preventDefault(); this.commandMod.moveCommand(1); return; }
+        if (event.key === 'ArrowUp') { event.preventDefault(); this.commandMod.moveCommand(-1); return; }
+        if (event.key === 'Enter' || event.key === 'Tab') { this.commandMod.chooseCommand(); event.preventDefault(); return; }
+        if (event.key === 'Escape') { event.preventDefault(); this.commandMod.hideCommands(); return; }
+      }
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); el<HTMLFormElement>('composer').requestSubmit(); }
     }, { signal });
     el<HTMLTextAreaElement>('prompt').addEventListener('input', () => {
-      this.saveCurrentDraft(); this.showCommands();
+      this.saveCurrentDraft();
+      const val = el<HTMLTextAreaElement>('prompt').value;
+      if (val.startsWith('/') && !val.includes(' ') && !this.commandsLoaded && this.sessionId && this.bridge.connected) {
+        void this.loadCommands(false);
+      } else {
+        this.showCommands();
+      }
       // @ 补全是增强功能：它出任何问题都不能挡住 updateControls，
       // 否则发送按钮与排队提示会停在一个错误状态上。
       try { this.mention?.refresh(); } catch (error) { console.warn('@ 补全刷新失败', error); }
@@ -206,53 +223,13 @@ export class Workbench {
     }, { signal });
     // 目录选择器与「新建会话」按需加载（低频交互，不占首屏预算）。
     void import('./new-session').then((m) => { if (!this.abort.signal.aborted) m.wireDirectory(this.abort.signal); });
-    // 两个配置面板共用一套「左栏导航 → 右栏内容」的切换逻辑，
-    // 差别只在 data 属性前缀。写成一个函数避免两处漂移。
-    const wireConfigNav = (navAttr: string, panelAttr: string, onActivate?: (section: string) => void) => {
-      document.addEventListener('click', (event) => {
-        const item = (event.target as Element).closest<HTMLElement>(`[${navAttr}]`);
-        if (!item) return;
-        const section = item.dataset[navAttr === 'data-settings-section' ? 'settingsSection' : 'modelsSection'] ?? '';
-        if (!section) return;
-        for (const other of document.querySelectorAll<HTMLElement>(`[${navAttr}]`)) {
-          if (other === item) other.setAttribute('aria-current', 'page'); else other.removeAttribute('aria-current');
-        }
-        for (const panel of document.querySelectorAll<HTMLElement>(`[${panelAttr}]`)) panel.hidden = panel.dataset[panelAttr === 'data-settings-panel' ? 'settingsPanel' : 'modelsPanel'] !== section;
-        onActivate?.(section);
-      }, { signal });
-    };
-    // 扩展分节的内容按需拉取：只在第一次切到它时请求。
-    // 之前只在打开设置为 general 时触发过一次，点「扩展」永远停在占位文字上。
-    let packagesLoaded = false;
-    document.addEventListener('htmx:afterSwap', (event) => {
-      const detail = (event as CustomEvent).detail;
-      if (detail?.target?.id === 'packages-slot') packagesLoaded = detail.xhr?.status === 200 && !!detail.target.querySelector('[data-packages-loaded]');
-    }, { signal });
-    // MCP 分节与扩展同理：首次切到它时才拉取（探测连接是显式动作，不在加载时做）。
-    let mcpLoaded = false;
-    document.addEventListener('htmx:afterSwap', (event) => {
-      const detail = (event as CustomEvent).detail;
-      if (detail?.target?.id === 'mcp-slot') mcpLoaded = detail.xhr?.status === 200 && !!detail.target.querySelector('[data-mcp-loaded]');
-    }, { signal });
-    wireConfigNav('data-settings-section', 'data-settings-panel', (section) => {
-      if (section === 'extensions' && !packagesLoaded) window.htmx.trigger(document.body, 'packages-refresh');
-      if (section === 'mcp' && !mcpLoaded) window.htmx.trigger(document.body, 'mcp-refresh');
-    });
-    // 模型配置的树点击先问编辑器：命中树节点就由它切面板，
-    // 没命中才按通用导航处理（「JSON 源码」那一项）。
-    document.addEventListener('click', (event) => {
-      const models = document.getElementById('models-dialog') as HTMLDialogElement | null;
-      if (!models?.open) return;
-      const target = (event.target as Element).closest<HTMLElement>('#models-tree [data-models-provider],#models-tree [data-models-add-model],#models-tree [data-models-add-provider]');
-      if (target && this.models?.handleClick(target)) event.preventDefault();
-    }, { signal });
-    document.addEventListener('click', (event) => {
-      const item = (event.target as Element).closest<HTMLElement>('[data-models-section]');
-      if (item?.dataset.modelsSection === 'json') this.models?.select('json');
-    }, { signal });
     el('new-form').addEventListener('submit', (event) => {
       event.preventDefault();
       void import('./new-session').then((m) => m.submitNewSession(this.newSessionHost())).catch((err) => this.fail(err));
+    }, { signal });
+    elOrNull('rename-form')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.saveRename(event.currentTarget as HTMLElement).catch((err) => this.fail(err));
     }, { signal });
     el('session-search').addEventListener('input', () => {
       clearTimeout(this.searchTimer); const query = el<HTMLInputElement>('session-search').value.trim();
@@ -305,21 +282,18 @@ export class Workbench {
         .finally(() => { this.thinkingPending.delete(id); });
     }, { signal });
     el('title-form').addEventListener('submit', (event) => { event.preventDefault(); void this.topbar().then((m) => m.saveLocalTitle(this.host)).catch((err) => this.fail(err)); }, { signal });
-    // 顶栏功能面板的开关统一走 onClick 里的 [data-action] 委托（见 action()）。
-    // 以前这里给每个顶栏按钮单独挂监听：那样只有文档里第一批带该 data-action
-    // 的元素能生效，片段里后插入的同类按钮（如输入栏上方的目标徽标）点了没反应。
-    // 「完整历史」与 Pi Web 同义：新标签页阅读导出的 HTML。
-    document.querySelector('[data-action="full-history"]')?.addEventListener('click', () => {
-      void this.topbar().then((m) => m.openFullHistory(this.host)).catch((err) => this.fail(err));
-    }, { signal });
-    // 记忆分区、筛选与分页动作由 mc.html 声明。
+    // 点击与快捷键均采用单点委托，避免在 document 上重复挂载多组监听。
     document.addEventListener('click', (event) => this.onClick(event), { signal });
-    document.addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); void this.newSession().catch((err) => this.fail(err)); } }, { signal });
-    // Escape 关闭已打开的顶栏面板（同时只开一个）。
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      for (const action of ['panel-info', 'panel-title', 'panel-system', 'panel-tools', 'panel-mc', 'panel-goal']) {
-        if (!el(action === 'panel-info' ? 'panel-info' : action).hidden) { this.toggleTopPanel(action, false); return; }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        void this.newSession().catch((err) => this.fail(err));
+        return;
+      }
+      if (event.key === 'Escape') {
+        for (const panel of ['panel-info', 'panel-title', 'panel-system', 'panel-tools', 'panel-mc', 'panel-goal']) {
+          if (!el(panel).hidden) { this.toggleTopPanel(panel, false); return; }
+        }
       }
     }, { signal });
     window.addEventListener('popstate', () => this.selectSession(new URL(location.href).searchParams.get('session') ?? '', '', '会话', false), { signal });
@@ -334,7 +308,7 @@ export class Workbench {
       // 请求发起时一并登记，这里同时校验两者。
       if (detail.target?.id === 'turns') {
         const wanted = this.pendingHistory;
-        const sameSession = response.pathname === `/ui/sessions/${encodeURIComponent(wanted.sessionId)}/history`;
+        const sameSession = response.pathname === this.historyPath(wanted.sessionId);
         const sameEpoch = wanted.epoch === this.scope.epoch && wanted.sessionId === this.scope.current;
         if (!sameSession || !sameEpoch) detail.shouldSwap = false;
         else if (detail.xhr?.status === 204 && detail.xhr.getResponseHeader('X-Session-Unsaved') === '1') {
@@ -348,13 +322,16 @@ export class Workbench {
       if (detail.target?.id === 'ext-dialog-slot' && response.searchParams.get('sessionId') !== this.sessionId) detail.shouldSwap = false;
     }, { signal });
     document.addEventListener('htmx:afterSwap', (event) => {
-      const detail = (event as CustomEvent).detail as { target?: HTMLElement; xhr?: XMLHttpRequest };
+      const detail = (event as CustomEvent).detail as { target?: HTMLElement; elt?: HTMLElement; xhr?: XMLHttpRequest };
       const target = detail?.target;
-      if (target?.id === 'session-list') { this.markSelected(); this.finishSearch(); }
+      if (target?.id === 'packages-slot') this.packagesLoaded = detail.xhr?.status === 200 && !!target.querySelector('[data-packages-loaded]');
+      if (target?.id === 'mcp-slot') this.mcpLoaded = detail.xhr?.status === 200 && !!target.querySelector('[data-mcp-loaded]');
+      const inSessionList = target?.id === 'session-list' || (detail?.elt instanceof HTMLElement && !!detail.elt.closest('#session-list'));
+      if (inSessionList) { this.markSelected(); this.finishSearch(detail?.xhr); }
       if (target?.id === 'ext-dialog-slot') this.openExtensionDialog();
       if (target?.id === 'turns') {
         const url = detail.xhr?.responseURL ? new URL(detail.xhr.responseURL) : undefined;
-        if (url && (url.pathname !== `/ui/sessions/${encodeURIComponent(this.sessionId)}/history` || url.searchParams.has('before'))) return;
+        if (url && (url.pathname !== this.historyPath(this.sessionId) || url.searchParams.has('before'))) return;
         this.diskSession = true; el('unsaved-branch').hidden = true;
         el('history-scope').hidden = !url?.searchParams.has('leafId');
         const marker = target.querySelector<HTMLElement>('[data-history-model-provider]');
@@ -407,6 +384,8 @@ export class Workbench {
       const caps = await response.json() as Capabilities;
       if (caps.version !== 1 || !Array.isArray(caps.methods) || !['session.start','session.prompt','session.subscribe'].every((method) => caps.methods.includes(method as Method))) throw new Error('桥的协议或核心能力不兼容');
       this.capabilities = new Set(caps.methods);
+      if (caps.limits?.wsRequestBytes) this.bridge.setMaxRequestBytes(caps.limits.wsRequestBytes);
+      document.dispatchEvent(new CustomEvent('pi:capabilities', { detail: caps }));
       closeDialog('auth-dialog');
       this.refreshSessions(); window.htmx.trigger(document.body, 'models-refresh');
       if (this.sessionId) { el('welcome').hidden = true; el('chat-scroll').dataset.resetScroll = 'true'; void this.refreshHistory(); }
@@ -447,7 +426,8 @@ export class Workbench {
       activeScope = this.scope.current$();
       this.sessionId = info.sessionId; this.cwd = info.cwd;
       document.body.dataset.sessionId = this.sessionId;
-      history.replaceState(null, '', `/?session=${encodeURIComponent(this.sessionId)}`);
+      document.dispatchEvent(new CustomEvent('pi:session-changed'));
+      history.replaceState(null, '', `${location.pathname}?session=${encodeURIComponent(this.sessionId)}`);
     }
     this.cwd = info.cwd;
     await this.subscribe();
@@ -722,7 +702,19 @@ export class Workbench {
     const modelSelect = el<HTMLSelectElement>('model-select');
     modelSelect.querySelectorAll('option[data-runtime-model]').forEach((option) => option.remove());
     this.renderModel();
-    this.statuses.clear(); this.widgets.clear(); this.renderExtensions(); this.commands = [];
+    this.statuses.clear(); this.widgets.clear(); this.renderExtensions();
+    this.commands = []; this.commandsLoaded = false;
+    this.mention?.hide(); this.commandMod?.hideCommands();
+    // 切会话清空旧会话的用量、本地标题草稿并收起与会话绑定的顶栏面板，避免把上个会话的数据挂在新会话上。
+    this.contextWindow = 0;
+    const usage = elOrNull('usage'); if (usage) usage.textContent = '';
+    const ctx = elOrNull('context-usage'); if (ctx) { ctx.hidden = true; ctx.textContent = ''; ctx.title = ''; }
+    const localTitle = elOrNull<HTMLInputElement>('local-title'); if (localTitle) localTitle.value = '';
+    for (const pid of ['panel-info', 'panel-title', 'panel-system', 'panel-tools']) {
+      const node = elOrNull(pid);
+      if (node && !node.hidden) node.hidden = true;
+      document.querySelector(`[data-action="${pid}"][aria-controls="${pid}"]`)?.setAttribute('aria-expanded', 'false');
+    }
     // 切到「会加载磁盘历史」的会话时**不同步清空 #turns**：清空会让内容高度骤降到 0，
     // 滚动条随之消失、scrollTop 被夹到 0，随后历史填入又跳到底部——这一「塌缩到顶再
     // 落底」正是切换会话时的闪烁。留着旧内容等 htmx 原子替换，高度与滚动条都不中断。
@@ -733,7 +725,7 @@ export class Workbench {
     el('history-scope').hidden = true; el('unsaved-branch').hidden = !id || persisted;
     // 编辑横幅属于上一个会话的叶子位置，切换后必须清掉。
     el('edit-scope').hidden = true;
-    el('welcome').hidden = !!id; this.sessionTitle = title; this.cwd = cwd;
+    el('welcome').hidden = !!id; this.sessionTitle = title;
     // 发送进行中不覆盖输入框：那条消息还没发出去，切换会话后
     // 用户要能在这里继续重发（U13）。其余情况照常载入目标会话草稿。
     // 附件按会话隔离：上一会话的图片不能留在新会话里被发送出去（U01）。
@@ -743,7 +735,9 @@ export class Workbench {
     const thinkingSelect = el<HTMLSelectElement>('thinking-select');
     thinkingSelect.value = rememberedThinking && Array.from(thinkingSelect.options).some((option) => option.value === rememberedThinking) ? rememberedThinking : '';
     if (!this.sending) el<HTMLTextAreaElement>('prompt').value = readDraft(this.draftKey());
-    document.body.dataset.sessionId = id; this.setRun('idle'); this.notice(''); closeMobileSidebar();
+    document.body.dataset.sessionId = id;
+    document.dispatchEvent(new CustomEvent('pi:session-changed'));
+    this.setRun('idle'); this.notice(''); closeMobileSidebar();
     // URL 里的路径部分要保留：设备前缀部署时文档在 `/d/{id}/`，
     // 写死 `/?session=…` 会把地址栏（以及之后的相对解析）拽回根路径（B54）。
     if (push) {
@@ -752,34 +746,34 @@ export class Workbench {
     }
     this.markSelected(); el('chat-scroll').dataset.resetScroll = 'true';
     if (id && this.diskSession) void this.refreshHistory(entryId);
-    this.workspace?.setCwd(cwd);
-    // 文件树常驻侧栏，但 Workspace 是懒加载的：从没打开过右面板时它还不存在，
-    // setCwd 便无从调用，树会停在空路径上（服务端回退到第一个根）。
-    // 这里由 workbench 直接把新目录交给片段，不依赖 Workspace 是否已装载。
-    const filesPath = document.getElementById('files-path') as HTMLInputElement | null;
-    if (filesPath) filesPath.value = cwd;
-    window.htmx.trigger(document.body, 'files-refresh');
+    // 文件树常驻侧栏，但 Workspace 是懒加载的：已装载时统一由 workspace.setCwd 同步
+    // （避免重复触发 files-refresh）；尚未装载时直接把新目录交给片段。
+    if (this.workspace) {
+      this.workspace.setCwd(this.cwd);
+    } else {
+      const filesPath = elOrNull<HTMLInputElement>('files-path');
+      if (filesPath && filesPath.value !== this.cwd) {
+        filesPath.value = this.cwd;
+        window.htmx.trigger(document.body, 'files-refresh');
+      }
+    }
     // 目标与工作区/会话绑定：切换会话时把当前 id 交给目标片段并刷新，
     // 让输入栏上方的目标徽标立刻反映这个会话是否有聚焦目标。
-    const goalSession = document.getElementById('goal-session') as HTMLInputElement | null;
+    const goalSession = elOrNull<HTMLInputElement>('goal-session');
     if (goalSession) goalSession.value = id;
     window.htmx.trigger(document.body, 'goal-refresh');
     this.syncNewSessionButton();
     // 连上之后补一次：页面可能在 ?session= 之外打开，也可能一个会话都没选。
-    // 没有 cwd 时列表保持空提示，那是对的——没有项目就没什么可列。
-    // 只在这里调一次 reconcile：它内部会拉 worker.list/state/扩展状态并发起若干
-    // 片段刷新，切会话时再叠加一次会重复交换同一批片段（多余的重排与请求）。
     void this.reconcile().then(() => {
-      if (!(document.getElementById('files-path') as HTMLInputElement | null)?.value) {
-        void this.bridge.request<{ roots: string[] }>('files.roots', undefined, '').then((data) => {
-          const first = data.roots[0] ?? '';
-          if (first && !(document.getElementById('files-path') as HTMLInputElement | null)?.value) {
-            const input = document.getElementById('files-path') as HTMLInputElement | null;
-            if (input) input.value = first;
-            window.htmx.trigger(document.body, 'files-refresh');
-          }
-        }).catch(() => { /* 读不到根时留空提示，不打扰用户 */ });
-      }
+      const pathInput = elOrNull<HTMLInputElement>('files-path');
+      if (!pathInput || pathInput.value) return;
+      void this.bridge.request<{ roots: string[] }>('files.roots', undefined, '').then((data) => {
+        const first = data.roots[0] ?? '';
+        if (first && !pathInput.value) {
+          pathInput.value = first;
+          window.htmx.trigger(document.body, 'files-refresh');
+        }
+      }).catch(() => { /* 读不到根时留空提示，不打扰用户 */ });
     }).catch(() => { /* reconcile 自己会报错 */ });
   }
   /** 惰性获取 MCP 编辑器（按需分块，不占首屏预算）。 */
@@ -903,9 +897,11 @@ export class Workbench {
       // 目标会话固定为发起时那一个：等待期间切换也不改投（U13）。
       if (busy && queuedKind) await this.sendQueued(message, queuedKind, images, activeScope);
       else await this.request('session.prompt', { text: message, ...(images.length ? { images: toWire(images) } : {}) }, activeScope.sessionId);
-      // 消息已从跳转后的位置发出：分叉落定，编辑横幅可以收了。
-      el('edit-scope').hidden = true;
       if (!activeScope.alive()) return;
+      // 消息已从跳转后的位置发出：分叉落定，编辑横幅与一次性旧报错可以收了。
+      el('edit-scope').hidden = true;
+      const curNotice = el('connection-notice').textContent ?? '';
+      if (curNotice && curNotice !== ABORT_PENDING_NOTICE && !isSubscriptionNotice(curNotice) && !isUnreachableNotice(curNotice)) this.notice('');
       if (input.value.trim() === message) input.value = '';
       saveDraft(draftKey, ''); this.saveCurrentDraft();
       this.clearAttachments();
@@ -1021,27 +1017,40 @@ export class Workbench {
     input.focus();
     input.select();
   }
+  private async saveRename(source: HTMLElement): Promise<void> {
+    const name = el<HTMLInputElement>('rename-input').value.trim();
+    if (!name || !this.renameTarget) { closeDialog('rename-dialog'); return; }
+    const target = this.renameTarget; this.renameTarget = '';
+    try {
+      await this.sessionAction('rename', source, target, name);
+    } finally { closeDialog('rename-dialog'); this.renameTarget = ''; }
+  }
   private async sessionAction(kind: string, button: HTMLElement, targetId = '', name = ''): Promise<void> {
+    const scope = this.scope.current$();
     const { run } = await import('./session-actions');
     await run(kind, {
-      command: this.command.bind(this),
+      command: (m, p) => this.command(m, p, scope),
       request: (m, p, s) => this.request(m, p, s === undefined ? '' : s),
       refreshHistory: this.refreshHistory.bind(this),
       selectSession: this.selectSession.bind(this),
       refreshSessions: this.refreshSessions.bind(this),
       fail: this.fail.bind(this),
       notify: this.notify.bind(this),
+      alive: () => scope.alive(),
       sessionId: targetId || this.sessionId,
       cwd: this.cwd,
       name,
     }, button);
   }
+  private historyPath(sessionId: string): string {
+    return absoluteUrl(`ui/sessions/${encodeURIComponent(sessionId)}/history`).pathname;
+  }
   private async refreshHistory(leafId = ''): Promise<void> {
     if (!this.sessionId || !this.diskSession) return;
     if (this.historyLoading === this.sessionId) {
       // 同会话已有请求在飞：不并发（多个响应都会交换，视图会来回跳）。
-      // 记下待补，完成后按最新状态再读一次，保证最后一次意图落地。
-      this.historyRefreshPending = true;
+      // 记下待补（含最新请求的 leafId），完成后按最新意图再读一次。
+      this.historyRefreshPending = { leafId };
       return;
     }
     const id = this.sessionId; this.historyLoading = id;
@@ -1052,14 +1061,17 @@ export class Workbench {
     finally {
       if (this.historyLoading === id) this.historyLoading = '';
       if (this.historyRefreshPending && this.sessionId === id) {
-        this.historyRefreshPending = false;
-        void this.refreshHistory().catch((err) => this.fail(err));
+        const next = this.historyRefreshPending;
+        this.historyRefreshPending = null;
+        void this.refreshHistory(next.leafId).catch((err) => this.fail(err));
       }
     }
   }
   private refreshSessions(): void {
     // 搜索结果与普通列表共用 #session-list；刷新列表说明已经退出搜索。
     this.searchQuery = '';
+    const searchInput = elOrNull<HTMLInputElement>('search-query');
+    if (searchInput) searchInput.value = '';
     window.htmx.trigger(document.body, 'sessions-refresh');
   }
   private markSelected(): void {
@@ -1088,9 +1100,12 @@ export class Workbench {
     el<HTMLInputElement>('search-query').value = query;
     window.htmx.trigger(document.body, 'search-refresh');
   }
-  /** finishSearch 在片段落地后清理：输入框已被改写说明结果不再对应当前词。 */
-  private finishSearch(): void {
-    if (el<HTMLInputElement>('session-search').value.trim() !== this.searchQuery) this.refreshSessions();
+  /** finishSearch 只在 /ui/search 响应落地时核对：若用户已清空搜索框，切回完整列表；不响应 ui/sessions 以避免循环刷新。 */
+  private finishSearch(xhr?: XMLHttpRequest): void {
+    const url = xhr?.responseURL;
+    if (!url || new URL(url, location.href).pathname !== absoluteUrl('ui/search').pathname) return;
+    const current = el<HTMLInputElement>('session-search').value.trim();
+    if (!current && this.searchQuery) { clearTimeout(this.searchTimer); this.refreshSessions(); }
   }
   private async refreshThinking(selected?: string): Promise<void> {
     if (!this.sessionId) return; const id = this.sessionId;
@@ -1261,11 +1276,59 @@ export class Workbench {
     catch (error) { if (!scope.alive()) return; this.fail(error); for (const btn of form.querySelectorAll('button')) btn.disabled = false; }
   }
   // 斜杠命令菜单的渲染在按需分块 commands.ts（低频交互，不占首屏）。
-  private showCommands(): void {
-    void import('./commands').then((m) => { if (!this.abort.signal.aborted) m.buildCommands(this.commands); });
+  private showCommands(showAll = false): void {
+    void import('./commands').then((m) => {
+      if (this.abort.signal.aborted) return;
+      this.commandMod = m;
+      m.buildCommands(this.commands, showAll);
+    });
+  }
+  private async loadCommands(startWorker: boolean, showAll = false): Promise<void> {
+    const scope = this.scope.current$();
+    // 仅对同一会话代次做去重；切换会话或用户显式点击「/」按钮时不被旧请求阻塞。
+    if (this.commandsLoading === scope.generation && !startWorker) return;
+    this.commandsLoading = scope.generation;
+    try {
+      const list = startWorker
+        ? await this.command<Record<string, unknown>[]>('session.commands', undefined, scope)
+        : await this.request<Record<string, unknown>[]>('session.commands', undefined, scope.sessionId);
+      if (!scope.alive()) return;
+      this.commands = list.map((c) => ({ name: text(c.name), description: text(c.description) }));
+      this.commandsLoaded = true;
+      this.showCommands(showAll);
+    } catch (error) {
+      if (startWorker) throw error;
+    } finally {
+      if (this.commandsLoading === scope.generation) this.commandsLoading = -1;
+    }
   }
   private onClick(event: MouseEvent): void {
-    const target = event.target as Element;
+    if (!(event.target instanceof Element)) return;
+    const target = event.target;
+    if (this.commandMod?.commandsActive() && !target.closest('#command-menu,#prompt,[data-action="commands"]')) {
+      this.commandMod.hideCommands();
+    }
+    // 设置面板左侧导航：切换常规 / 扩展 / MCP，按需拉取远程片段。
+    const settingsNav = target.closest<HTMLElement>('[data-settings-section]');
+    if (settingsNav?.dataset.settingsSection) {
+      const section = settingsNav.dataset.settingsSection;
+      for (const other of document.querySelectorAll<HTMLElement>('[data-settings-section]')) {
+        if (other === settingsNav) other.setAttribute('aria-current', 'page'); else other.removeAttribute('aria-current');
+      }
+      for (const panel of document.querySelectorAll<HTMLElement>('[data-settings-panel]')) {
+        panel.hidden = panel.dataset.settingsPanel !== section;
+      }
+      if (section === 'extensions' && !this.packagesLoaded) window.htmx.trigger(document.body, 'packages-refresh');
+      if (section === 'mcp' && !this.mcpLoaded) window.htmx.trigger(document.body, 'mcp-refresh');
+      return;
+    }
+    // 模型配置对话框左侧树与「JSON 源码」切换。
+    if (elOrNull<HTMLDialogElement>('models-dialog')?.open) {
+      const treeNode = target.closest<HTMLElement>('#models-tree [data-models-provider],#models-tree [data-models-add-model],#models-tree [data-models-add-provider]');
+      if (treeNode && this.models?.handleClick(treeNode)) { event.preventDefault(); return; }
+      const modelsSection = target.closest<HTMLElement>('[data-models-section]');
+      if (modelsSection?.dataset.modelsSection === 'json') { this.models?.select('json'); return; }
+    }
     // 顶栏面板内部的瞬时交互（工具选中项、复制按钮）。
     // 只用到时才加载：这块逻辑不在首次交互路径上，没必要占首屏预算。
     if (target.closest('[data-tool-select],[data-copy-value]')) {
@@ -1278,11 +1341,20 @@ export class Workbench {
     // 行内操作按钮（改名/删除）优先于整行导航：它们嵌在 [data-session] 行里，
     // 若先判 [data-session] 就会把点击当成打开会话。
     const action = target.closest<HTMLElement>('[data-action]');
-    if (action) { void this.action(action.dataset.action ?? '', action).catch((error) => this.fail(error)); return; }
+    if (action) {
+      if (action.dataset.action === 'rename-save' && action.closest('#rename-form')) event.preventDefault();
+      void this.action(action.dataset.action ?? '', action).catch((error) => this.fail(error));
+      return;
+    }
     const link = target.closest<HTMLElement>('[data-session]');
     if (link) { event.preventDefault(); this.selectSession(link.dataset.session ?? '', link.dataset.cwd ?? '', link.dataset.title ?? '会话', true, link.dataset.entryId ?? ''); return; }
     const command = target.closest<HTMLElement>('[data-command]');
-    if (command) { el<HTMLTextAreaElement>('prompt').value = `/${command.dataset.command} `; el('command-menu').hidden = true; el('prompt').focus(); return; }
+    if (command) {
+      const name = command.dataset.command ?? '';
+      if (this.commandMod) this.commandMod.applyCommand(name);
+      else void import('./commands').then((m) => { if (this.abort.signal.aborted) return; this.commandMod = m; m.applyCommand(name); });
+      return;
+    }
   }
   private async action(action: string, button: HTMLElement): Promise<void> {
     // 顶栏功能面板：开/关都走这一条委托。片段（目标徽标等）里后插入的
@@ -1304,11 +1376,13 @@ export class Workbench {
         m.startSessionIn(this.newSessionHost(), cwd);
         break;
       }
+      case 'full-history': await this.topbar().then((m) => m.openFullHistory(this.host)); break;
       case 'latest': this.bottom(); break;
       case 'refresh-sessions': this.refreshSessions(); break;
       case 'models-refresh': window.htmx.trigger(document.body, 'models-refresh'); break;
       case 'settings': this.openSettings('general'); break;
       case 'branch': {
+        closeDialog('session-dialog');
         if (!this.branch) {
           const { BranchNavigator } = await import('./branch');
           if (this.abort.signal.aborted) return;
@@ -1326,14 +1400,7 @@ export class Workbench {
         await this.models.open();
         break;
       }
-      case 'models-toggle-secret': {
-        const input = document.getElementById('mp-key') as HTMLInputElement | null;
-        if (!input) break;
-        const show = input.type === 'password';
-        input.type = show ? 'text' : 'password';
-        button.textContent = show ? '隐藏' : '显示';
-        break;
-      }
+      case 'models-toggle-secret': this.models?.toggleSecret(button); break;
       case 'models-delete-provider': {
         if (!this.models) break;
         if (!confirm('删除整个供应商会同时移除它下面的全部模型，确定？')) break;
@@ -1395,21 +1462,14 @@ export class Workbench {
         if (id) await this.sessionAction('delete', button, id);
         break;
       }
-      case 'rename-save': {
-        const name = el<HTMLInputElement>('rename-input').value.trim();
-        if (!name || !this.renameTarget) { closeDialog('rename-dialog'); break; }
-        const target = this.renameTarget; this.renameTarget = '';
-        try {
-          await this.sessionAction('rename', button, target, name);
-        } finally { closeDialog('rename-dialog'); this.renameTarget = ''; }
-        break;
-      }
+      case 'rename-save': await this.saveRename(button); break;
       case 'rename-cancel': this.renameTarget = ''; closeDialog('rename-dialog'); break;
-      case 'compact': this.setRun('compacting'); try { await this.command('session.compact'); await this.refreshHistory(); } finally { await this.reconcile(); } break;
-      case 'clone': await this.sessionAction('clone', button); break;
+      case 'compact': closeDialog('session-dialog'); this.setRun('compacting'); try { await this.command('session.compact'); await this.refreshHistory(); } finally { await this.reconcile(); } break;
+      case 'clone': closeDialog('session-dialog'); await this.sessionAction('clone', button); break;
       case 'fork': await this.forkFrom(button.dataset.entryId ?? ''); break;
       case 'edit-here': await this.sessionAction('edit', button); break;
       case 'stop':
+        closeDialog('session-dialog');
         // 失联时状态可能已经过期（本页看不到真实繁忙度），桥会以 busy 拒绝
         // 不带 force 的请求。这条退路正是「这一页停不掉任务」的解药：
         // 只有用户显式点了「释放」才强停，绝不自动升级。
@@ -1424,9 +1484,19 @@ export class Workbench {
         this.setRun('idle'); this.resetBackoff(); this.notice('工作进程已释放，历史保留在磁盘。');
         break;
       case 'copy-turn': await import('./commands').then((m) => m.copyTurn(button, this.notify.bind(this))); break;
-      case 'commands': this.commands = (await this.command<Record<string,unknown>[]>('session.commands')).map((c) => ({name: text(c.name), description: text(c.description)})); el<HTMLTextAreaElement>('prompt').value = '/'; this.showCommands(); el('prompt').focus(); break;
-      case 'export': await this.sessionAction('export', button); break;
-      case 'abort-retry': await this.command('session.abort_retry'); this.notify('已请求中止重试。'); await this.reconcile(); break;
+      case 'commands': {
+        if (this.commandMod?.commandsActive()) { this.commandMod.hideCommands(); break; }
+        await this.loadCommands(true, true);
+        const prompt = el<HTMLTextAreaElement>('prompt');
+        if (!prompt.value.trim()) {
+          prompt.value = '/';
+          prompt.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        prompt.focus();
+        break;
+      }
+      case 'export': closeDialog('session-dialog'); await this.sessionAction('export', button); break;
+      case 'abort-retry': closeDialog('session-dialog'); await this.command('session.abort_retry'); this.notify('已请求中止重试。'); await this.reconcile(); break;
       case 'attach': el<HTMLInputElement>('attach-input').click(); break;
       case 'workspace': {
         const panel = el('workspace-panel'); panel.hidden = !panel.hidden; el('workbench').dataset.rightPanel = panel.hidden ? 'closed' : 'open';
@@ -1485,7 +1555,8 @@ export class Workbench {
         // files.index 无 query 时返回 {files}，有 query 时返回 {matches}；
         // @ 后刚打完还没有查询词，走的是前者，这里要兜住。
         (cwd, query) => this.request<{ files?: string[]; matches?: { path: string }[] }>('files.index', { path: cwd, query })
-          .then((r) => (r.matches ?? (r.files ?? []).map((path) => ({ path })))));
+          .then((r) => (r.matches ?? (r.files ?? []).map((path) => ({ path })))),
+        this.abort.signal);
     } catch (error) { console.warn('@ 补全加载失败', error); }
   }
 
@@ -1497,17 +1568,20 @@ export class Workbench {
    * 队列让每一批都在上一批落地之后才判断额度。
    */
   private async attach(files: FileList | File[]): Promise<void> {
-    // FileList 在清空选择器或 drop 事件结束后可能立即变空；排队前快照。
+    // FileList 在清空选择器或 drop 事件结束后可能立即变空；排队前快照并固定归属作用域。
     const batch = Array.from(files);
+    const scope = this.scope.current$();
     const previous = this.attachQueue;
     // 无论上一批成功与否都要释放队列，否则一次失败会永久堵住后续附件。
-    const run = previous.then(() => this.attachBatch(batch)).catch((error) => { this.fail(error); });
+    const run = previous.then(() => this.attachBatch(batch, scope)).catch((error) => { if (scope.alive()) this.fail(error); });
     this.attachQueue = run.then(() => undefined, () => undefined);
     return run;
   }
 
-  private async attachBatch(files: FileList | File[]): Promise<void> {
+  private async attachBatch(files: File[], scope: Scope): Promise<void> {
+    if (!scope.alive()) return;
     const { added, rejected } = await addFiles(files, this.attachments);
+    if (!scope.alive()) return;
     if (rejected.length) this.notify(rejected.join('；'), 'warning');
     if (!added.length) return;
     this.attachments = this.attachments.concat(added);
@@ -1643,7 +1717,8 @@ export class Workbench {
         : this.defaultQueueKind() === 'steering' ? '本轮结束后插入指令' : '排到队列末尾，本轮完成后追加';
     }
     el<HTMLSelectElement>('model-select').disabled = busy;
-    el<HTMLSelectElement>('thinking-select').disabled = busy || !this.sessionId;
+    const thinking = el<HTMLSelectElement>('thinking-select');
+    thinking.disabled = busy || !this.sessionId || thinking.options.length <= 1;
   }
   // sendQueued 在运行中发送：先把模式同步给桥，再带 streamingBehavior 提交。
   // 不先同步的话，用户改了 radio 但桥仍是旧模式，行为与界面显示不一致。
@@ -1656,5 +1731,5 @@ export class Workbench {
   private notice(message: string): void { el('connection-notice').textContent = message; el('connection-notice').hidden = !message; }
   private notify(message: string, kind = 'info'): void { void import('./toast').then(({showToast}) => showToast(message, kind === 'error' ? 'error' : kind === 'warning' ? 'warning' : 'info')); }
   private fail(error: unknown): void { const message = error instanceof Error ? error.message : '操作失败'; this.notify(message, 'error'); this.notice(message); }
-  dispose(): void { this.saveCurrentDraft(); this.abort.abort(); clearInterval(this.poll); clearTimeout(this.searchTimer); clearTimeout(this.resyncTimer); this.live.dispose(); this.models?.dispose(); this.workspace?.dispose(); this.bridge.dispose(); }
+  dispose(): void { this.saveCurrentDraft(); this.abort.abort(); clearInterval(this.poll); clearTimeout(this.searchTimer); clearTimeout(this.resyncTimer); this.live.dispose(); this.models?.dispose(); this.mcp?.dispose(); this.workspace?.dispose(); this.bridge.dispose(); }
 }

@@ -1,6 +1,6 @@
 // 思考正文由 htmx 加载服务端 HTML；图片 Blob 与挂载作用域一起释放。
 function notice(message: string): void {
-  document.body.dispatchEvent(new CustomEvent('pi-notify', { detail: { message, kind: 'warning' } }));
+  void import('./toast').then(({ showToast }) => showToast(message, 'warning'));
 }
 
 export function wireLazy(sessionId: () => string, parent?: AbortSignal): () => void {

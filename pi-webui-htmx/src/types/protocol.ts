@@ -154,6 +154,7 @@ export interface Capabilities {
   relay: boolean;
   history: string;
   limits: Record<string, number>;
+  uploadBases?: string[];
 }
 
 // ---------------------------------------------------------------------------

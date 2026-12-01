@@ -72,6 +72,6 @@ if ('requestIdleCallback' in window) {
 } else {
   setTimeout(prewarm, 800);
 }
-window.addEventListener('pagehide', () => { app.dispose(); scroll.dispose(); disposeLayout(); }, { once: true });
+window.addEventListener('pagehide', () => { uploadAbort.abort(); app.dispose(); scroll.dispose(); disposeLayout(); }, { once: true });
 // BFCache 恢复时旧的连接与监听器已释放，重新装载以避免半可用页面。
 window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload(); });

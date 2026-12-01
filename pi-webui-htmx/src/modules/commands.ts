@@ -6,21 +6,78 @@ import { el } from './dom';
 export interface CommandEntry { name: string; description: string }
 
 /** buildCommands 按当前输入过滤并渲染候选，返回显示出来的命令名。 */
-export function buildCommands(commands: CommandEntry[]): string[] {
+export function buildCommands(commands: CommandEntry[], showAll = false): string[] {
   const value = el<HTMLTextAreaElement>('prompt').value;
   const menu = el('command-menu');
   menu.replaceChildren();
-  const visible = !value.startsWith('/') || value.includes(' ') || !commands.length;
-  menu.hidden = visible;
-  if (visible) return [];
-  const rows = commands.filter((c) => c.name.startsWith(value.slice(1))).slice(0, 20);
-  for (const command of rows) {
+  const canFilter = value.startsWith('/') && !value.includes(' ');
+  if ((!canFilter && !showAll) || !commands.length) {
+    menu.hidden = true;
+    return [];
+  }
+  const needle = canFilter ? value.slice(1).toLowerCase() : '';
+  const rows = commands.filter((c) => !needle || c.name.toLowerCase().startsWith(needle)).slice(0, 20);
+  if (!rows.length) {
+    menu.hidden = true;
+    return [];
+  }
+  menu.hidden = false;
+  rows.forEach((command, index) => {
     const button = document.createElement('button');
-    button.type = 'button'; button.dataset.command = command.name;
+    button.type = 'button';
+    button.dataset.command = command.name;
+    button.setAttribute('aria-selected', String(index === 0));
     button.textContent = `/${command.name}  ${command.description}`;
     menu.append(button);
-  }
+  });
   return rows.map((c) => c.name);
+}
+
+export function commandsActive(): boolean {
+  const menu = document.getElementById('command-menu');
+  return !!menu && !menu.hidden && menu.querySelector('button[data-command]') !== null;
+}
+
+export function hideCommands(): void {
+  const menu = document.getElementById('command-menu');
+  if (!menu) return;
+  menu.replaceChildren();
+  menu.hidden = true;
+}
+
+export function moveCommand(delta: number): boolean {
+  const menu = document.getElementById('command-menu');
+  if (!menu || menu.hidden) return false;
+  const buttons = Array.from(menu.querySelectorAll<HTMLButtonElement>('button[data-command]'));
+  if (!buttons.length) return false;
+  const current = Math.max(0, buttons.findIndex((b) => b.getAttribute('aria-selected') === 'true'));
+  const next = (current + delta + buttons.length) % buttons.length;
+  buttons.forEach((b, i) => b.setAttribute('aria-selected', String(i === next)));
+  buttons[next]?.scrollIntoView?.({ block: 'nearest' });
+  return true;
+}
+
+export function applyCommand(name: string): void {
+  if (!name) return;
+  const prompt = el<HTMLTextAreaElement>('prompt');
+  const current = prompt.value;
+  // 若输入框已有非斜杠草稿，前置插入命令而不是清空用户的文字。
+  prompt.value = current.startsWith('/') || !current.trim()
+    ? `/${name} `
+    : `/${name} ${current}`;
+  hideCommands();
+  prompt.dispatchEvent(new Event('input', { bubbles: true }));
+  prompt.focus();
+}
+
+export function chooseCommand(): boolean {
+  const menu = document.getElementById('command-menu');
+  if (!menu || menu.hidden) return false;
+  const picked = menu.querySelector<HTMLButtonElement>('button[data-command][aria-selected="true"]')
+    ?? menu.querySelector<HTMLButtonElement>('button[data-command]');
+  if (!picked?.dataset.command) return false;
+  applyCommand(picked.dataset.command);
+  return true;
 }
 
 /** TurnCopy 是一个回合的复制内容：纯文本与 HTML 各一份（html 可能同名不同形）。 */

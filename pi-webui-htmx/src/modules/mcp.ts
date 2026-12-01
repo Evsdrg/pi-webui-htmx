@@ -62,7 +62,7 @@ export class McpEditor {
   /** 拉取一份最新配置，作为编辑与行内动作的基准。 */
   private async load(): Promise<McpDoc> {
     const reply = record(await this.bridge.request('config.mcp', '', undefined, 15_000));
-    this.doc = (record(reply.document) as McpDoc) ?? {};
+    this.doc = record(reply.document) as McpDoc;
     return this.doc;
   }
 
@@ -131,29 +131,33 @@ export class McpEditor {
       const name = el<HTMLInputElement>('mc-name').value.trim();
       if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error('名称只能包含字母、数字、下划线与连字符');
       const mode = el<HTMLSelectElement>('mc-transport').value;
-      const entry: McpServerEntry = {};
+      // 编辑已有条目时先复制原对象，保留表单未覆盖的字段（如 oauth/clientSecret/timeout 等）。
+      const existing = this.editing ? this.servers()[this.editing] : undefined;
+      const entry: McpServerEntry = existing ? { ...existing } : {};
       if (mode === 'http') {
         const url = el<HTMLInputElement>('mc-url').value.trim();
         if (!url) throw new Error('URL 不能为空');
         entry.url = url;
+        delete entry.command; delete entry.args; delete entry.cwd; delete entry.env;
         const headers = parseAssignments(el<HTMLTextAreaElement>('mc-headers').value, ':');
-        if (Object.keys(headers).length) entry.headers = headers;
+        if (Object.keys(headers).length) entry.headers = headers; else delete entry.headers;
       } else {
         const command = el<HTMLInputElement>('mc-command').value.trim();
         if (!command) throw new Error('命令不能为空');
         entry.command = command;
+        delete entry.url; delete entry.headers;
         const args = el<HTMLTextAreaElement>('mc-args').value.split('\n').map((a) => a.trim()).filter(Boolean);
-        if (args.length) entry.args = args;
+        if (args.length) entry.args = args; else delete entry.args;
         const cwd = el<HTMLInputElement>('mc-cwd').value.trim();
-        if (cwd) entry.cwd = cwd;
+        if (cwd) entry.cwd = cwd; else delete entry.cwd;
         const env = parseAssignments(el<HTMLTextAreaElement>('mc-env').value, '=');
-        if (Object.keys(env).length) entry.env = env;
+        if (Object.keys(env).length) entry.env = env; else delete entry.env;
       }
       const exposure = el<HTMLSelectElement>('mc-exposure').value;
-      if (exposure && exposure !== 'codemode') entry.exposure = exposure;
+      if (exposure && exposure !== 'codemode') entry.exposure = exposure; else delete entry.exposure;
       const description = el<HTMLInputElement>('mc-description').value.trim();
-      if (description) entry.description = description;
-      if (!el<HTMLInputElement>('mc-enabled').checked) entry.enabled = false;
+      if (description) entry.description = description; else delete entry.description;
+      if (!el<HTMLInputElement>('mc-enabled').checked) entry.enabled = false; else delete entry.enabled;
       return [name, entry];
     } catch (error) {
       el('mcp-status').textContent = error instanceof Error ? error.message : '表单内容无效';

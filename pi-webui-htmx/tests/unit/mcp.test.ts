@@ -104,3 +104,20 @@ it('删除服务器移除该条目', async () => {
   expect(writes[0].mcpServers.fs).toBeUndefined();
   expect(writes[0].mcpServers.docs).toBeDefined();
 });
+
+it('编辑已有服务器保留表单未涵盖的扩展字段（如 oauth/timeout），不静默丢失', async () => {
+  doc.mcpServers.docs = {
+    url: 'https://example.com/mcp',
+    headers: { Authorization: '***' },
+    oauth: { clientId: 'cid', clientSecret: '***' },
+    timeout: 60000,
+    enabled: false,
+  };
+  await editor.openEdit('docs');
+  input('mc-description').value = '更新描述';
+  await editor.save();
+  expect(writes).toHaveLength(1);
+  expect(writes[0].mcpServers.docs.oauth).toEqual({ clientId: 'cid', clientSecret: '***' });
+  expect(writes[0].mcpServers.docs.timeout).toBe(60000);
+  expect(writes[0].mcpServers.docs.description).toBe('更新描述');
+});
