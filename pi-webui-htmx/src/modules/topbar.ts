@@ -1,5 +1,5 @@
 import { el } from './dom';
-import { record, text } from './stream';
+import { record } from './stream';
 import type { Method } from '@/types/protocol';
 
 // TopbarHost 是顶栏功能面板需要的 Workbench 能力。
@@ -134,5 +134,3 @@ export async function renderUsage(host: TopbarHost, sessionId: string): Promise<
   el('usage').textContent = [typeof stats.totalMessages === 'number' ? `${stats.totalMessages} 条消息` : '', typeof stats.cost === 'number' ? `$${Number(stats.cost).toFixed(4)}` : ''].filter(Boolean).join(' · ');
   renderContextUsage(host, stats.contextUsage ?? (host.contextWindow() > 0 ? { tokens: null, contextWindow: host.contextWindow(), percent: null } : undefined));
 }
-
-export const topbarText = text;

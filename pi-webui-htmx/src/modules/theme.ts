@@ -6,17 +6,17 @@
 // data-mode=明暗（app.css 的 color-scheme 用它）。换主题只有一个入口，
 // tokens.css 里不再有媒体查询深色块（曾靠它实现「跟随系统」，两处入口
 // 必须逐行一致才不分叉；现在由这里的解析单点负责）。
+import { readPreference, savePreference } from './layout';
+
 export const LIGHT_THEMES = ['light', 'mist', 'rose', 'pine'];
 export const DARK_THEMES = ['dark', 'obsidian', 'jade', 'plum'];
 export type ThemeMode = 'system' | 'light' | 'dark';
 export interface ThemeState { mode: ThemeMode; light: string; dark: string }
-function read(key: string): string { try { return localStorage.getItem(`pi-ui:${key}`) ?? ''; } catch { return ''; } }
-function save(key: string, value: string): void { try { localStorage.setItem(`pi-ui:${key}`, value); } catch { /* 禁用存储时保持当前页面可用。 */ } }
 /** 读偏好并规范化：无效值一律回退默认（跟随系统 + 明亮 + 深夜蓝）。 */
 export function readTheme(): ThemeState {
-  const mode = read('theme-mode');
-  const light = read('theme-light');
-  const dark = read('theme-dark');
+  const mode = readPreference('theme-mode');
+  const light = readPreference('theme-light');
+  const dark = readPreference('theme-dark');
   return {
     mode: mode === 'light' || mode === 'dark' ? mode : 'system',
     light: LIGHT_THEMES.includes(light) ? light : 'light',
@@ -36,9 +36,9 @@ export function applyTheme(state: ThemeState = readTheme()): string {
   root.dataset.mode = dark ? 'dark' : 'light';
   return palette;
 }
-function saveMode(mode: ThemeMode): void { save('theme-mode', mode); }
+function saveMode(mode: ThemeMode): void { savePreference('theme-mode', mode); }
 function savePalette(palette: string): void {
-  save(LIGHT_THEMES.includes(palette) ? 'theme-light' : 'theme-dark', palette);
+  savePreference(LIGHT_THEMES.includes(palette) ? 'theme-light' : 'theme-dark', palette);
 }
 
 // mountTheme 接线主题控件：设置里的模式/两侧调色板、顶栏快捷切换。

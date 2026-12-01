@@ -83,3 +83,14 @@ it('目录查询把输入作为 q 交给桥', async () => {
   await editor.catalog();
   expect(ajax).toHaveBeenCalledWith('post', 'ui/models/catalog', expect.objectContaining({ values: { q: 'deepseek' } }));
 });
+
+it('切换供应商时 API Key 密码框自动复位为隐藏态', () => {
+  editor.selectProvider('a');
+  const key = input('mp-key');
+  const toggle = document.querySelector<HTMLButtonElement>('[data-action="models-toggle-secret"]')!;
+  key.type = 'text';
+  toggle.textContent = '隐藏';
+  editor.selectProvider('b');
+  expect(key.type).toBe('password');
+  expect(toggle.textContent).toBe('显示');
+});

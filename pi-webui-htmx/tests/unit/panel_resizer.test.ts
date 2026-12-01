@@ -101,6 +101,22 @@ test('面板关闭时拖动不改变宽度', () => {
   expect(shell.style.getPropertyValue('--panel-width')).toBe(before);
 });
 
+test('侧栏展开时面板最大宽度扣除侧栏宽度，保证主区至少剩 MIN_MAIN_W', () => {
+  const { shell, resizer } = mount();
+  shell.dataset.sidebar = 'open';
+  shell.style.setProperty('--sidebar-width', '300px');
+  resizer.dispatchEvent(pointer('pointerdown', 1200));
+  resizer.dispatchEvent(pointer('pointermove', -5000));
+  resizer.dispatchEvent(pointer('pointerup', -5000));
+  expect(widthOf(shell)).toBeLessThanOrEqual(VIEWPORT_W - 300 - MIN_MAIN_W);
+
+  // 侧栏继续加宽时，右面板联动回夹以保住主区最小宽度。
+  const sideResizer = document.querySelector<HTMLElement>('.sidebar-resizer')!;
+  sideResizer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  const sidebarW = Number.parseFloat(shell.style.getPropertyValue('--sidebar-width'));
+  expect(widthOf(shell)).toBeLessThanOrEqual(VIEWPORT_W - sidebarW - MIN_MAIN_W);
+});
+
 test('键盘可调宽度', () => {
   const { shell, resizer } = mount();
   resizer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));

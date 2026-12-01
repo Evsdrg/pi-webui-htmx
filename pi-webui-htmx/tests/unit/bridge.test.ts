@@ -27,4 +27,14 @@ describe('桥命令回执', () => {
   it('销毁后关闭套接字并取消重连计时器', async () => { const s = connect(); s.close(); client.dispose(); await vi.advanceTimersByTimeAsync(30_000); expect(sockets).toHaveLength(1); expect(vi.getTimerCount()).toBe(0); });
   it('对在途请求和浏览器发送缓冲分别限额', async () => { const s = connect(); s.bufferedAmount = 600_000; await expect(client.request('worker.list')).rejects.toMatchObject({code:'limit_exceeded'}); s.bufferedAmount = 0; const waiting = Array.from({length:16}, () => client.request('worker.list').catch(() => {})); await expect(client.request('worker.list')).rejects.toMatchObject({code:'limit_exceeded'}); client.dispose(); await Promise.all(waiting); expect(client.pendingCount).toBe(0); });
   it('拒绝损坏帧、未知版本和不合法响应结构', () => { for (const value of ['{','null','[]','{"version":2,"kind":"event","event":"pi.event"}','{"version":1,"kind":"response","ok":true}']) expect(decodeMessage(value)).toBeNull(); });
+  it('WS 发送帧上限与图片附件预算对齐，支持发送大于 1 MiB 的合法附件并拦截超限帧', async () => {
+    const s = connect();
+    const big = 'A'.repeat(2 * 1024 * 1024);
+    const okReq = client.request('session.prompt', 's', { text: '看图', images: [{ type: 'image', data: big, mimeType: 'image/png' }] });
+    expect(s.sent).toHaveLength(1);
+    s.reply(0, {});
+    await expect(okReq).resolves.toEqual({});
+    client.setMaxRequestBytes(512 * 1024);
+    await expect(client.request('session.prompt', 's', { text: big })).rejects.toMatchObject({ code: 'limit_exceeded' });
+  });
 });

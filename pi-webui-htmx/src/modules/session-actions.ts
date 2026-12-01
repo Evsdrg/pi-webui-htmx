@@ -15,6 +15,7 @@ export interface Host {
   refreshSessions(): void;
   fail(error: unknown): void;
   notify(message: string): void;
+  alive?: () => boolean;
   sessionId: string;
   cwd: string;
   /** 行内重命名的新名称（仅 rename 使用）。 */
@@ -66,6 +67,7 @@ async function editHere(host: Host, button: HTMLElement): Promise<void> {
   if (!entryId) return;
   try {
     const result = (await host.command('session.navigate', { entryId })) as { leafId?: unknown };
+    if (host.alive && !host.alive()) return;
     const leafId = typeof result.leafId === 'string' ? result.leafId : '';
     // 回填的原文不能直接读气泡 textContent：带了图片的回合气泡里还挂着
     // 「查看附带图片」按钮，那串字会混进原文——复制节点、摘掉图片入口再取。
@@ -79,7 +81,7 @@ async function editHere(host: Host, button: HTMLElement): Promise<void> {
     el('edit-scope').hidden = false;
     // 跳转后的分支视图：叶子之前的回合留着，之后的截掉；根叶子则清空。
     if (leafId) await host.refreshHistory(leafId);
-    else el('turns').replaceChildren();
+    else { el('turns').replaceChildren(); el('older-slot').replaceChildren(); }
     // 上面那次刷新带了 leafId 参数，afterSwap 会顺手打开历史查看条；
     // 编辑态下截断视图就是当前分支，这条会误导，落定后再关掉。
     el('history-scope').hidden = true;
@@ -110,7 +112,7 @@ async function deleteSession(host: Host): Promise<void> {
   try {
     await host.request('sessions.delete', { sessionId: target, force: true }, '');
     // 被删的是当前会话时清空选中；行内删除其他会话时不动当前视图。
-    if (target === el('workbench')?.dataset.currentSession || document.body.dataset.sessionId === target) {
+    if (document.body.dataset.sessionId === target) {
       el('edit-scope').hidden = true;
       host.selectSession('', host.cwd, '新会话');
     }

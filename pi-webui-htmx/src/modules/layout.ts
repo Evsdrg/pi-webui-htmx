@@ -1,3 +1,4 @@
+import { elOrNull } from './dom';
 import { baseApproved, effectiveBase, readUploadTarget, resolveUploadDir, saveUploadTarget } from './upload-target';
 
 export function readPreference(key: string): string { try { return localStorage.getItem(`pi-ui:${key}`) ?? ''; } catch { return ''; } }
@@ -68,40 +69,41 @@ export function mountLayout(): () => void {
   syncProcess();
   document.body.addEventListener('htmx:afterSwap', () => syncProcess(), { signal: abort.signal });
   // 会话列表视图（时间线 / 按工作区）记忆。
-  //
-  // 选中态与携带的 view 值都由这里从偏好推导，控件本身不保存状态：
-  // 用按钮而不是 select，正是为了避开浏览器在 reload 时对表单控件的值恢复——
-  // 恢复出来的值可能与偏好无关，控件显示与列表内容就会对不上（真机复现过）。
-  // 片段里的 OOB 会整块换掉这段控件（例如从分组视图点「查看全部」切回时间线），
-  // 所以换入之后要再读一次服务端给的值写回偏好，避免两边各说各话。
-  const viewSwitch = document.getElementById('view-switch');
-  if (viewSwitch) {
-    const syncView = (value?: string) => {
-      const view = value ?? readPreference('session-view');
-      const want = view === 'workspace' ? 'workspace' : 'timeline';
-      const buttons = viewSwitch.querySelectorAll<HTMLButtonElement>('.view-btn');
-      buttons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.view === want)));
-      const carrier = document.getElementById('session-view-value') as HTMLInputElement | null;
-      if (carrier) carrier.value = want;
-      savePreference('session-view', want);
-      return want;
-    };
-    const saved = syncView();
-    // 偏好不是默认视图时先按它加载一次，否则页面会先渲染时间线再跳成分组。
-    if (saved === 'workspace') window.htmx.trigger(document.body, 'sessions-refresh');
-    viewSwitch.addEventListener('click', (event) => {
-      const button = (event.target as Element).closest<HTMLElement>('.view-btn');
-      if (button) syncView(button.dataset.view);
-    }, { signal: abort.signal });
-    document.body.addEventListener('htmx:afterSwap', () => {
-      // 服务端换入的整块控件已经带上 aria-pressed，这里只把偏好对齐。
-      const carrier = document.getElementById('session-view-value') as HTMLInputElement | null;
-      if (carrier) savePreference('session-view', carrier.value === 'workspace' ? 'workspace' : 'timeline');
-    }, { signal: abort.signal });
-  }
+  // 选中态与携带的 view 值由本地偏好与服务端 OOB 片段共同维护；
+  // 监听挂在 document 委托，避免服务端 OOB outerHTML 整块替换 #view-switch 后监听失活。
+  // 初始化只同步控件与隐藏域，不在认证完成前抢发 sessions-refresh（由 Workbench 认证后统一拉取）。
+  const syncView = (value?: string) => {
+    const view = value ?? readPreference('session-view');
+    const want = view === 'workspace' ? 'workspace' : 'timeline';
+    const root = document.getElementById('view-switch');
+    root?.querySelectorAll<HTMLButtonElement>('.view-btn').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.view === want));
+    });
+    const carrier = document.getElementById('session-view-value') as HTMLInputElement | null;
+    if (carrier) carrier.value = want;
+    savePreference('session-view', want);
+    return want;
+  };
+  if (document.getElementById('view-switch')) syncView();
+  document.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest<HTMLElement>('#view-switch .view-btn') : null;
+    if (button) syncView(button.dataset.view);
+  }, { signal: abort.signal });
+  document.body.addEventListener('htmx:afterSwap', () => {
+    // 服务端换入的整块控件已经带上 aria-pressed，这里只把偏好对齐。
+    const carrier = document.getElementById('session-view-value') as HTMLInputElement | null;
+    if (carrier) savePreference('session-view', carrier.value === 'workspace' ? 'workspace' : 'timeline');
+  }, { signal: abort.signal });
   const resize = document.querySelector<HTMLElement>('.sidebar-resizer')!;
+  let reclampPanel = () => {};
   let drag: { x: number; width: number; pointer: number } | null = null;
-  const setWidth = (width: number) => { const w = clampSidebar(width); shell.style.setProperty('--sidebar-width', `${w}px`); resize.setAttribute('aria-valuenow', String(w)); return w; };
+  const setWidth = (width: number) => {
+    const w = clampSidebar(width);
+    shell.style.setProperty('--sidebar-width', `${w}px`);
+    resize.setAttribute('aria-valuenow', String(w));
+    reclampPanel();
+    return w;
+  };
   setWidth(Number(readPreference('sidebar-width')) || 260);
   resize.setAttribute('aria-valuemin', '200'); resize.setAttribute('aria-valuemax', '380');
   resize.addEventListener('pointerdown', (event) => { drag = { x: event.clientX, width: document.getElementById('sidebar')!.getBoundingClientRect().width, pointer: event.pointerId }; resize.setPointerCapture(event.pointerId); shell.setAttribute('data-resizing', ''); }, { signal: abort.signal });
@@ -123,7 +125,11 @@ export function mountLayout(): () => void {
     // 主区最小宽度：再窄对话正文就没法读了。
     const MIN_MAIN_W = 420;
     const panelOpen = () => shell.dataset.rightPanel === 'open';
-    const maxPanelWidth = () => Math.max(MIN_PANEL_W, shell.getBoundingClientRect().width - MIN_MAIN_W);
+    // 侧栏展开时要从可用宽度里扣除侧栏宽度，否则能把主对话区挤到不足 MIN_MAIN_W。
+    const sidebarOccupied = () => shell.dataset.sidebar === 'closed'
+      ? 0
+      : (Number.parseFloat(shell.style.getPropertyValue('--sidebar-width')) || 260);
+    const maxPanelWidth = () => Math.max(MIN_PANEL_W, shell.getBoundingClientRect().width - sidebarOccupied() - MIN_MAIN_W);
     const clampPanel = (width: number) => Number.isFinite(width)
       ? Math.round(Math.min(maxPanelWidth(), Math.max(MIN_PANEL_W, width)))
       : 390;
@@ -134,6 +140,10 @@ export function mountLayout(): () => void {
       panelResize.setAttribute('aria-valuemin', String(MIN_PANEL_W));
       panelResize.setAttribute('aria-valuemax', String(Math.round(maxPanelWidth())));
       return w;
+    };
+    reclampPanel = () => {
+      if (!panelOpen()) return;
+      setPanelWidth(Number.parseFloat(shell.style.getPropertyValue('--panel-width')) || 390);
     };
     // 恢复时也要夹：换个窄屏打开，旧宽度可能让主区消失。
     setPanelWidth(Number(readPreference('panel-width')) || 390);
@@ -183,7 +193,10 @@ export function mountLayout(): () => void {
     if (matchMedia('(max-width:760px)').matches) {
       const open = shell.dataset.mobileSidebar !== 'open'; shell.dataset.mobileSidebar = open ? 'open' : 'closed';
       (document.querySelector('.sidebar-backdrop') as HTMLElement).hidden = !open;
-    } else shell.dataset.sidebar = shell.dataset.sidebar === 'closed' ? 'open' : 'closed';
+    } else {
+      shell.dataset.sidebar = shell.dataset.sidebar === 'closed' ? 'open' : 'closed';
+      reclampPanel();
+    }
     syncExpanded();
   }, { signal: abort.signal });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMobileSidebar(); }, { signal: abort.signal });
@@ -214,11 +227,11 @@ export function mountLayout(): () => void {
  * 输入与保存照常可用——设置本身是本机偏好，不该依赖网络往返。
  */
 export function mountUploadTarget(signal: AbortSignal): void {
-  const toCurrent = document.getElementById('upload-to-cwd') as HTMLInputElement | null;
-  const field = document.getElementById('upload-base-field');
-  const base = document.getElementById('upload-base') as HTMLInputElement | null;
-  const options = document.getElementById('upload-base-options');
-  const hint = document.getElementById('upload-base-hint');
+  const toCurrent = elOrNull<HTMLInputElement>('upload-to-cwd');
+  const field = elOrNull('upload-base-field');
+  const base = elOrNull<HTMLInputElement>('upload-base');
+  const options = elOrNull('upload-base-options');
+  const hint = elOrNull('upload-base-hint');
   if (!toCurrent || !field || !base) return;
   const approved: string[] = [];
 
@@ -252,20 +265,18 @@ export function mountUploadTarget(signal: AbortSignal): void {
   base.addEventListener('input', () => { saveUploadTarget({ toCurrent: toCurrent.checked, base: base.value }); sync(); }, { signal });
   sync();
 
-  void (async () => {
-    try {
-      const response = await fetch('api/v1/capabilities', { cache: 'no-store', signal });
-      if (!response.ok) return;
-      const data = (await response.json()) as { uploadBases?: string[] };
-      for (const item of data.uploadBases ?? []) approved.push(item);
-      if (options) {
-        options.replaceChildren(...approved.map((item) => Object.assign(document.createElement('option'), { value: item })));
-      }
-      sync();
-    } catch {
-      /* 读不到就只少了列表与提示，不影响保存与上传。 */
+  // 由 Workbench 认证后广播 capabilities（避免未登录前抢发 401，也省去重复请求）。
+  document.addEventListener('pi:capabilities', (event) => {
+    const data = (event as CustomEvent<{ uploadBases?: string[] }>).detail;
+    approved.length = 0;
+    for (const item of data?.uploadBases ?? []) approved.push(item);
+    if (options) {
+      options.replaceChildren(...approved.map((item) => Object.assign(document.createElement('option'), { value: item })));
     }
-  })();
+    sync();
+  }, { signal });
+  // 会话切换时同步落点预览里的 <会话id>。
+  document.addEventListener('pi:session-changed', () => sync(), { signal });
 }
 
 export function closeMobileSidebar(): void {

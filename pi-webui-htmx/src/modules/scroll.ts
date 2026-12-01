@@ -28,6 +28,7 @@ export function mountScroll(): { bottom(): void; dispose(): void } {
   let pinned = true;
   let anchor: ViewportAnchor | null = null;
   let pending: { atBottom: boolean; anchor: ViewportAnchor | null; distance: number; top: number; prepend: boolean; reset: boolean } | null = null;
+  let swapped = false;
   let frame = 0;
   let programmatic = false;
   const mark = () => {
@@ -55,11 +56,20 @@ export function mountScroll(): { bottom(): void; dispose(): void } {
     if (reset) delete scroller.dataset.resetScroll;
     // 被拒绝的换入不产生新布局，不登记待还原状态（否则一次被拒会留下过期的 top）。
     if (detail.shouldSwap === false) return;
+    swapped = false;
     pending = { atBottom: isAtBottom(scroller), anchor: captureAnchor(scroller), distance: captureDistance(scroller), top: scroller.scrollTop, prepend: detail.xhr?.getResponseHeader('X-Scroll-Mode') === 'prepend', reset };
+  }, { signal: abort.signal });
+  // 若注册在后的 beforeSwap 守卫（例如 204 X-Session-Unsaved）把 shouldSwap 置为 false，
+  // htmx 不会派发 afterSwap，但仍会派发 afterRequest；此处清掉悬挂的 pending，
+  // 避免 ResizeObserver 永久早退、流式自动滚底卡死。
+  document.addEventListener('htmx:afterRequest', (event) => {
+    const target = (event as CustomEvent).detail?.target as HTMLElement | undefined;
+    if (target?.id === 'turns' && pending && !swapped) pending = null;
   }, { signal: abort.signal });
   document.addEventListener('htmx:afterSwap', (event) => {
     const target = (event as CustomEvent).detail?.target as HTMLElement | undefined;
     if (target?.id !== 'turns' || !pending) return;
+    swapped = true;
     const saved = pending;
     // 还原不能在这次派发里做：htmx 换入 #turns 之后，正文的 markdown 同步渲染仍在
     // 同一次 afterSwap 派发中执行，只是注册顺序在本模块之后（见 entry/app.ts）。

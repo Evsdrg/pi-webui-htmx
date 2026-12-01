@@ -37,8 +37,6 @@ async function open(path:string):Promise<HTMLElement|null>{
 // Markdown 已改走渲染（下方用例覆盖），不再有 <pre> 软换行这回事。
 it('纯文本预览软换行',async()=>{ expect((await open('/notes/a.txt'))?.classList.contains('wrap')).toBe(true); });
 it('代码文件预览不软换行（保持横向滚动）',async()=>{ expect((await open('/src/main.go'))?.classList.contains('wrap')).toBe(false); });
-it('纯文本预览软换行',async()=>{ expect((await open('/notes/a.txt'))?.classList.contains('wrap')).toBe(true); });
-it('代码文件预览不软换行（保持横向滚动）',async()=>{ expect((await open('/src/main.go'))?.classList.contains('wrap')).toBe(false); });
 
 // Markdown 文件要**渲染**，不是按代码高亮显示原文。
 //

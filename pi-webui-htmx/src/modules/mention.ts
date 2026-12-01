@@ -74,7 +74,30 @@ export class FileCompleter {
     private readonly menu: HTMLElement | null,
     private readonly cwd: () => string,
     private readonly search: (cwd: string, query: string) => Promise<FileMatch[]>,
-  ) { this.disabled = menu === null; }
+    signal?: AbortSignal,
+  ) {
+    this.disabled = menu === null;
+    if (!menu) return;
+    // mousedown 阻止失焦，click 选中对应候选项并写回输入框。
+    menu.addEventListener('mousedown', (event) => {
+      if ((event.target as Element | null)?.closest('.mention-item')) event.preventDefault();
+    }, { signal });
+    menu.addEventListener('click', (event) => {
+      const button = (event.target as Element | null)?.closest<HTMLElement>('.mention-item');
+      if (!button) return;
+      const index = Number(button.dataset.index);
+      if (Number.isInteger(index)) {
+        this.choose(index);
+        this.input.focus();
+      }
+    }, { signal });
+    document.addEventListener('click', (event) => {
+      if (!this.state.active) return;
+      const target = event.target as Node | null;
+      if (target && (target === this.input || menu.contains(target))) return;
+      this.hide();
+    }, { signal });
+  }
 
   get active(): boolean { return !this.disabled && this.state.active; }
 
@@ -83,7 +106,7 @@ export class FileCompleter {
     if (this.disabled) return;
     const found = detect(this.input.value, this.input.selectionStart ?? this.input.value.length);
     window.clearTimeout(this.timer);
-    if (!found) { this.hide(); return; }
+    if (!found || !this.cwd()) { this.hide(); return; }
     this.state = { active: true, start: found.start, query: found.query, items: [], selected: 0 };
     // 菜单已打开时保留外层，避免每次查询重播入场；旧候选不能继续被选中。
     if (this.menu && !this.menu.hidden) {
@@ -130,21 +153,23 @@ export class FileCompleter {
     const n = this.state.items.length;
     this.state.selected = (this.state.selected + delta + n) % n;
     this.render();
+    this.menu?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
     return true;
   }
 
-  // choose 插入当前选中项；没有选中项时返回 false。
+  // choose 插入当前选中项（或指定下标项）；没有选中项时返回 false。
   //
   // 调用方必须把 false 也当作「已消费按键」：菜单开着时按 Enter 若放行，
   // 表单会把 "@" 这种半个查询当成消息发出去。要发消息请先 Esc 关菜单。
-  choose(): boolean {
+  choose(index = this.state.selected): boolean {
     if (this.disabled || !this.state.active) return false;
-    const path = this.state.items[this.state.selected];
+    const path = this.state.items[index];
     if (!path) return false;
     const { value, caret } = apply(this.input.value, this.state.start, path);
     this.input.value = value;
     this.input.setSelectionRange(caret, caret);
     this.hide();
+    this.input.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
   }
 
@@ -163,6 +188,7 @@ export class FileCompleter {
       button.type = 'button';
       button.className = 'mention-item';
       button.dataset.path = path;
+      button.dataset.index = String(index);
       button.setAttribute('aria-selected', String(index === this.state.selected));
       const label = document.createElement('span');
       label.className = 'mention-path';

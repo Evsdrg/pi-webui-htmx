@@ -59,7 +59,7 @@ function parseHeaders(raw: string): Record<string, string> {
 
 function formatHeaders(headers: unknown): string {
   const map = record(headers);
-  return Object.entries(map).map(([name, value]) => `${name}: ${text(value) ?? String(value)}`).join('\n');
+  return Object.entries(map).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : String(value)}`).join('\n');
 }
 
 // 思考等级的固定顺序。Pi Web 用同一组（THINKING_LEVELS），
@@ -128,7 +128,7 @@ export class ModelsEditor {
     try {
       const raw = await this.bridge.request<unknown>('config.models.raw', '', undefined, 30_000);
       if (this.abort.signal.aborted) return;
-      this.doc = (record(raw) as ModelsDoc) ?? {};
+      this.doc = record(raw) as ModelsDoc;
       this.initialized = true;
       this.panel = 'empty';
       el<HTMLTextAreaElement>('models-editor').value = JSON.stringify(this.doc, null, 2);
@@ -171,7 +171,7 @@ export class ModelsEditor {
       row.className = 'config-side-item';
       row.dataset.modelsProvider = name;
       if (active) row.setAttribute('aria-current', 'page');
-      row.append(this.icon('M4 7h16M4 12h16M4 17h10', false));
+      row.append(this.icon('M4 7h16M4 12h16M4 17h10'));
       const label = document.createElement('span');
       label.className = 'config-side-text is-grow';
       label.textContent = name;
@@ -213,7 +213,7 @@ export class ModelsEditor {
     addProvider.type = 'button';
     addProvider.className = 'config-side-item models-add';
     addProvider.dataset.modelsAddProvider = '1';
-    addProvider.append(this.icon('M12 5v14M5 12h14', false));
+    addProvider.append(this.icon('M12 5v14M5 12h14'));
     const addProviderLabel = document.createElement('span');
     addProviderLabel.className = 'config-side-text';
     addProviderLabel.textContent = '+ 供应商';
@@ -221,7 +221,7 @@ export class ModelsEditor {
     body.append(addProvider);
   }
 
-  private icon(path: string, filled: boolean): SVGElement {
+  private icon(path: string): SVGElement {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('width', '14');
     svg.setAttribute('height', '14');
@@ -235,7 +235,6 @@ export class ModelsEditor {
     const element = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     element.setAttribute('d', path);
     svg.append(element);
-    if (filled) svg.setAttribute('fill', 'currentColor');
     return svg;
   }
 
@@ -293,9 +292,13 @@ export class ModelsEditor {
     if (!entry) return;
     this.selection = { provider: name, model: null };
     el<HTMLInputElement>('mp-name').value = name;
-    el<HTMLInputElement>('mp-base').value = text(entry.baseUrl) ?? '';
-    el<HTMLInputElement>('mp-key').value = text(entry.apiKey) ?? '';
-    el<HTMLSelectElement>('mp-api').value = text(entry.api) ?? '';
+    el<HTMLInputElement>('mp-base').value = text(entry.baseUrl);
+    const keyInput = el<HTMLInputElement>('mp-key');
+    keyInput.type = 'password';
+    keyInput.value = text(entry.apiKey);
+    const secretToggle = document.querySelector<HTMLElement>('[data-action="models-toggle-secret"]');
+    if (secretToggle) secretToggle.textContent = '显示';
+    el<HTMLSelectElement>('mp-api').value = text(entry.api);
     el<HTMLTextAreaElement>('mp-headers').value = formatHeaders(entry.headers);
     this.select('provider');
   }
@@ -309,8 +312,8 @@ export class ModelsEditor {
     if (!model) return;
     this.selection = { provider: name, model: index };
     const value = record(model);
-    el<HTMLInputElement>('mm-id').value = text(value.id) ?? '';
-    el<HTMLInputElement>('mm-name').value = text(value.name) ?? '';
+    el<HTMLInputElement>('mm-id').value = text(value.id);
+    el<HTMLInputElement>('mm-name').value = text(value.name);
     el<HTMLInputElement>('mm-reasoning').checked = value.reasoning === true;
     el<HTMLInputElement>('mm-image').checked = Array.isArray(value.input) && value.input.includes('image');
     el<HTMLInputElement>('mm-ctx').value = value.contextWindow ? String(value.contextWindow) : '';
@@ -434,7 +437,7 @@ export class ModelsEditor {
         if (state === 'null') levels[level] = null;
         else if (state === 'string') {
           const value = (row.querySelector('input')?.value ?? '').trim();
-          // 空串没有意义：要么当成没填（省略），要么用户本该选「禁用」。
+          // 显式保留自定义映射字符串（含空串，与既有模型配置语义一致）。
           levels[level] = value;
         } else delete levels[level];
       }
@@ -485,6 +488,15 @@ export class ModelsEditor {
     this.doc = { ...this.doc, providers: { ...providers, [name]: { api: 'openai-completions', models: [] } } };
     this.renderTree();
     this.selectProvider(name);
+  }
+
+  /** 切换当前供应商 API Key 输入框的明文/密文显示。 */
+  toggleSecret(button: HTMLElement): void {
+    const input = elOrNull<HTMLInputElement>('mp-key');
+    if (!input) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.textContent = show ? '隐藏' : '显示';
   }
 
   /** 删除当前选中的供应商。树与文档一起更新，删完回到空态。 */

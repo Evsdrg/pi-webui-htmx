@@ -30,7 +30,7 @@
 </div>
 <div id="cwd-filter-wrap" hx-swap-oob="outerHTML:#cwd-filter-wrap">
   <select id="session-cwd-filter" class="cwd-filter" name="cwd" aria-label="按工作区筛选会话"
-          hx-get="ui/sessions" hx-trigger="change" hx-include="#search-query,#session-view"
+          hx-get="ui/sessions" hx-trigger="change" hx-include="#search-query,#session-view-value"
           hx-target="#session-list" hx-swap="innerHTML">
     <option value="">全部工作区</option>{{range .Cwds}}<option value="{{.Cwd}}" title="{{.Cwd}}"{{if .Selected}} selected{{end}}>{{.Label}}（{{.Count}}）</option>{{end}}
   </select>

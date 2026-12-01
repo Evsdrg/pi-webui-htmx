@@ -158,4 +158,52 @@ describe('补全请求的归属', () => {
       vi.useRealTimers();
     }
   });
+
+  it('鼠标点击候选项可插入路径、同步触发 input 事件并关闭菜单', async () => {
+    vi.useFakeTimers();
+    const input = document.createElement('textarea');
+    const menu = document.createElement('div');
+    menu.hidden = true;
+    document.body.append(input, menu);
+    const onInput = vi.fn();
+    input.addEventListener('input', onInput);
+    const abort = new AbortController();
+    const completer = new FileCompleter(
+      input,
+      menu,
+      () => '/w',
+      async () => [{ path: 'src/a.ts' }, { path: 'src/b.ts' }],
+      abort.signal,
+    );
+    try {
+      input.value = '看 @sr';
+      input.setSelectionRange(5, 5);
+      completer.refresh();
+      await vi.advanceTimersByTimeAsync(120);
+      const buttons = menu.querySelectorAll<HTMLButtonElement>('.mention-item');
+      expect(buttons).toHaveLength(2);
+      buttons[1]!.click();
+      expect(input.value).toBe('看 @src/b.ts ');
+      expect(menu.hidden).toBe(true);
+      expect(completer.active).toBe(false);
+      expect(onInput).toHaveBeenCalledTimes(1);
+    } finally {
+      abort.abort();
+      completer.hide();
+      input.remove(); menu.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it('没有工作目录时不激活不可见菜单，避免吞掉 Enter', () => {
+    const input = document.createElement('textarea');
+    const menu = document.createElement('div');
+    menu.hidden = true;
+    const completer = new FileCompleter(input, menu, () => '', async () => []);
+    input.value = '@所有人';
+    input.setSelectionRange(4, 4);
+    completer.refresh();
+    expect(completer.active).toBe(false);
+    expect(menu.hidden).toBe(true);
+  });
 });

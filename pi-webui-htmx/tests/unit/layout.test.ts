@@ -89,13 +89,29 @@ describe('会话列表视图切换', () => {
     expect(carrier()).toBe('timeline');
   });
 
-  it('有偏好时按偏好选中，并立刻按它加载一次', () => {
+  it('有偏好时按偏好同步控件与隐藏域，且不在认证前抢发刷新请求', () => {
     localStorage.setItem('pi-ui:session-view', 'workspace');
     withSwitch();
     unmount(); unmount = mountLayout();
     expect(pressed()).toEqual(['workspace']);
     expect(carrier()).toBe('workspace');
-    expect(window.htmx.trigger).toHaveBeenCalled();
+    expect(window.htmx.trigger).not.toHaveBeenCalled();
+  });
+
+  it('OOB outerHTML 替换 #view-switch 后点击切换仍然生效', () => {
+    withSwitch();
+    unmount(); unmount = mountLayout();
+    // 模拟服务端 OOB 整块换掉 #view-switch
+    const old = document.getElementById('view-switch')!;
+    old.outerHTML = `<div class="view-switch" id="view-switch" role="group">
+      <button type="button" class="view-btn" data-view="timeline" aria-pressed="true">时间线</button>
+      <button type="button" class="view-btn" data-view="workspace" aria-pressed="false">按工作区</button>
+      <input type="hidden" id="session-view-value" name="view" value="timeline">
+    </div>`;
+    document.querySelector<HTMLElement>('#view-switch .view-btn[data-view="workspace"]')!.click();
+    expect(pressed()).toEqual(['workspace']);
+    expect(carrier()).toBe('workspace');
+    expect(localStorage.getItem('pi-ui:session-view')).toBe('workspace');
   });
 
   it('点击另一个视图会更新选中态、随请求的值与偏好', () => {

@@ -6,11 +6,6 @@ import { record } from './stream';
 import { el, elOrNull } from './dom';
 import { readPreference, savePreference } from './layout';
 
-/** 从事件目标向上找文件项。 */
-function target_closest_file(target: Element): HTMLElement | null {
-  return target.closest<HTMLElement>('[data-file-path]');
-}
-
 export class Workspace {
   private cwd = '';
   private path = '';
@@ -23,10 +18,8 @@ export class Workspace {
   constructor(private readonly bridge: BridgeClient, private readonly onError: (error: unknown) => void) {
     // 点击监听挂在侧栏而不是右面板：文件树已经常驻侧栏下半，
     // 继续听 #workspace-panel 会让侧栏里的文件点击全部失效。
-    // 两类目标分开处理：data-panel 只存在于右面板，data-file-path 只存在于侧栏，
-    // 互不干扰，合成一个监听不会误判。
     el('sidebar').addEventListener('click', (event) => {
-      const file = target_closest_file(event.target as Element);
+      const file = (event.target as Element).closest<HTMLElement>('[data-file-path]');
       // 目录点击是「就地展开」不是「进入」：根目录只由上一级/刷新/会话切换改变，
       // 子层展开见 toggleDirectory（与刷新共用同一条片段端点）。
       if (file) { event.preventDefault(); void (file.dataset.directory === 'true' ? this.toggleDirectory(file) : this.read(file.dataset.filePath ?? '')).catch(onError); return; }
@@ -91,14 +84,29 @@ export class Workspace {
     if (this.terminal) void this.terminal.close().catch(this.onError);
     // 文件树常驻侧栏，它的 hx-trigger="load" 只在页面加载时触发过一次。
     // 切换会话后必须主动把新目录推过去，否则树还停在上一个项目的根上。
-    const filesPath = document.getElementById('files-path') as HTMLInputElement | null;
+    const filesPath = elOrNull<HTMLInputElement>('files-path');
     if (filesPath) filesPath.value = cwd;
     window.htmx.trigger(document.body, 'files-refresh');
+    // 若右侧工作区面板正展示「变更」标签页，切换工作区后立即刷新，不留空白。
+    if (cwd && !el('workspace-panel').hidden && !elOrNull('panel-git')?.hidden) {
+      void this.git().catch(this.onError);
+    }
   }
   async open(): Promise<void> {
     if (!this.cwd) { const data = await this.bridge.request<{roots:string[]}>('files.roots'); this.cwd = data.roots[0] ?? ''; }
     if (this.cwd) await this.list(this.path || this.cwd);
     else el('file-list').textContent = '桥没有配置可浏览的工作区。';
+    // 面板初次打开时，壳模板中三个 tabpanel 默认都是 hidden；同步展示当前选中的 Tab（默认「变更」）。
+    const panel = el('workspace-panel');
+    const selected = panel.querySelector<HTMLElement>('[data-panel][aria-selected="true"]')
+      ?? panel.querySelector<HTMLElement>('[data-panel="git"]');
+    if (selected?.dataset.panel) {
+      const target = document.getElementById(`panel-${selected.dataset.panel}`);
+      if (target?.hidden) {
+        for (const p of panel.querySelectorAll<HTMLElement>('[role=tabpanel]')) p.hidden = p !== target;
+        if (selected.dataset.panel === 'git' && this.cwd) void this.git().catch(this.onError);
+      }
+    }
   }
 
   /** 侧栏文件区：折叠、分隔条拖动，以及目录标签回显。
@@ -197,8 +205,10 @@ export class Workspace {
       splitter.addEventListener('pointerup', end, { signal: this.abort.signal });
       splitter.addEventListener('pointercancel', end, { signal: this.abort.signal });
       splitter.addEventListener('lostpointercapture', end, { signal: this.abort.signal });
+      this.abort.signal.addEventListener('abort', () => { if (frame) { cancelAnimationFrame(frame); frame = 0; } }, { once: true });
       splitter.addEventListener('keydown', (event) => {
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        if (section.classList.contains('is-collapsed')) return;
         event.preventDefault();
         const bounds = limits();
         if (!bounds) return;
@@ -221,10 +231,10 @@ export class Workspace {
     const input = elOrNull<HTMLInputElement>('upload-input');
     if (input) {
       input.addEventListener('change', () => {
-        const files = input.files;
-        if (files && files.length > 0) void this.runUpload(files);
-        // 清空 value：否则连续选同一个文件不会再触发 change。
+        // FileList 是活对象，input.value = '' 会同步清空它；必须在清空与异步 import 前快照。
+        const batch = Array.from(input.files ?? []);
         input.value = '';
+        if (batch.length > 0) void this.runUpload(batch);
       }, { signal: this.abort.signal });
     }
     // 页面级兜底：拖到侧栏**之外**时，浏览器默认会导航到那个文件，
@@ -269,8 +279,8 @@ export class Workspace {
       event.preventDefault();
       depth = 0;
       zone.classList.remove('is-dropping');
-      const files = event.dataTransfer?.files;
-      if (files && files.length > 0) void this.runUpload(files);
+      const batch = Array.from(event.dataTransfer?.files ?? []);
+      if (batch.length > 0) void this.runUpload(batch);
     }, { signal: this.abort.signal });
     // 拖出窗口或按 Esc 取消拖动时浏览器不一定补发 dragleave：
     // 在 dragend 上无条件复位，避免高亮卡住。
@@ -286,7 +296,7 @@ export class Workspace {
     return types ? Array.from(types).includes('Files') : false;
   }
 
-  private async runUpload(files: FileList): Promise<void> {
+  private async runUpload(files: File[]): Promise<void> {
     const { uploadFiles, reportUpload, destFromTarget } = await import('./upload');
     const { readUploadTarget } = await import('./upload-target');
     if (this.abort.signal.aborted) return;
@@ -404,12 +414,16 @@ export class Workspace {
       const node = document.createElement('div');
       node.className = 'markdown file-markdown';
       node.textContent = text;
-      this.showPreview(node);
+      this.showPreview(node, undefined, false, true);
       // 引擎已预热时同步完成，避免「先原文后排版」的一次可见跳变；
       // 未预热（首次打开预览）时退回异步渲染。
       const { renderMarkdownSync, mountMarkdown } = await import('./markdown');
       if (!alive()) return;
-      if (!renderMarkdownSync(node)) void mountMarkdown(node);
+      if (!renderMarkdownSync(node)) await mountMarkdown(node);
+      if (!alive()) return;
+      if (node.querySelector('pre code')) mountHighlight(node);
+      if (/\$\$|\\\(|\\\[/.test(node.textContent ?? '')) void import('./math').then((m) => { if (alive()) m.mountMath(node); });
+      if (node.querySelector('.mermaid,.language-mermaid')) void import('./mermaid').then((m) => { if (alive()) m.mountMermaid(node); });
       return;
     }
     const code = document.createElement('code');
@@ -466,16 +480,21 @@ export class Workspace {
   // imageUrl 是这张图对应的 blob URL：换预览时旧的要释放，否则每看一张图
   // 都留一份解码后的位图。释放放在旧节点已从 DOM 摘除之后。
   // wrap 为真时给 <pre> 挂 .wrap，用软换行替代横向滚动（散文类文件）。
-  private showPreview(node: HTMLElement, imageUrl?: string, wrap = false): void {
+  private showPreview(node: HTMLElement, imageUrl?: string, wrap = false, rawBlock = false): void {
     const box = el('panel-preview');
-    const existing = box.querySelector('pre');
-    if (existing) existing.remove();
+    for (const old of box.querySelectorAll('[data-preview-body], pre')) old.remove();
     if (this.imageUrl && this.imageUrl !== imageUrl) this.releaseImageUrl();
     this.imageUrl = imageUrl;
-    const pre = document.createElement('pre');
-    if (wrap) pre.className = 'wrap';
-    pre.append(node);
-    box.append(pre);
+    if (rawBlock) {
+      node.dataset.previewBody = '1';
+      box.append(node);
+    } else {
+      const pre = document.createElement('pre');
+      pre.dataset.previewBody = '1';
+      if (wrap) pre.className = 'wrap';
+      pre.append(node);
+      box.append(pre);
+    }
     box.hidden = false;
     // 预览在右面板：侧栏只有树。打开文件时把面板拉起来并切到预览 tab，
     // 否则内容换进了一个 hidden 的面板里，用户看到的是毫无变化。
@@ -528,17 +547,26 @@ export class Workspace {
   }
   private async action(action: string): Promise<void> {
     switch (action) {
-      case 'files-up': { const parent = '/' + this.path.split('/').filter(Boolean).slice(0, -1).join('/'); await this.list(parent); break; }
+      case 'files-up': {
+        if (!this.path) break;
+        const parent = '/' + this.path.split('/').filter(Boolean).slice(0, -1).join('/');
+        await this.list(parent);
+        break;
+      }
       case 'files-upload': el<HTMLInputElement>('upload-input').click(); break;
       case 'files-refresh': await this.list(this.path || this.cwd); break;
-      case 'file-close':
+      case 'file-close': {
         this.generation++; this.previewRequest?.abort();
         this.releaseImageUrl();
-        // 图片预览用 <img> 顶掉了 #file-content，此时它已不在 DOM 里；
-        // 直接 replaceChildren 会抛异常，关闭按钮就此失效（U12）。
-        el('panel-preview').hidden = true;
+        const preview = el('panel-preview');
+        for (const body of preview.querySelectorAll('[data-preview-body]')) body.remove();
+        preview.hidden = true;
         elOrNull('file-content')?.replaceChildren();
+        const tabPreview = document.getElementById('tab-preview');
+        if (tabPreview) { tabPreview.hidden = true; tabPreview.setAttribute('aria-selected', 'false'); }
+        document.getElementById('tab-git')?.click();
         break;
+      }
       case 'git-refresh': await this.git(); break;
       case 'terminal-open': if (!this.terminal) { const { TerminalView } = await import('./terminal'); if (this.abort.signal.aborted) return; this.terminal = new TerminalView(this.bridge, this.onError); } await this.terminal.open(this.cwd); break;
       case 'terminal-close': await this.terminal?.close(); break;

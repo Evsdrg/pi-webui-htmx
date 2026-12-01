@@ -320,9 +320,19 @@ for(const [name,relative] of Object.entries(manifest.templates??{})){
  const has=(re)=>[...css.matchAll(re)].map(match=>match[0]);
  // 允许的例外：叠加层/阴影用的黑色透明白（与主题无关），以及 xterm 终端底色。
  const allowed=/^#000[0-9a-f]?$|^rgba\(0,0,0,\.[0-9]+\)$/i;
- const offenders=has(/#[0-9a-f]{6,8}\b/gi).filter(value=>!allowed.test(value));
- if(offenders.length)fail(`app.css 里出现了具体主题色值（应放进 tokens.css）：${[...new Set(offenders)].join(' ')}`);
- else ok('app.css 未内联主题色值');
+  const offenders=has(/#[0-9a-f]{6,8}\b/gi).filter(value=>!allowed.test(value));
+  if(offenders.length)fail(`app.css 里出现了具体主题色值（应放进 tokens.css）：${[...new Set(offenders)].join(' ')}`);
+  else ok('app.css 未内联主题色值');
+}
+// 全站直角风格守卫：禁止任何样式表与导出模板使用 border-radius 或圆角令牌。
+{
+  const files=['src/styles/tokens.css','src/styles/app.css','src/styles/models.css','src/templates/export.html'];
+  const bad=files.filter(f=>{
+    const content=readFileSync(resolve(root,f),'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
+    return /border-radius\s*:/i.test(content)||/--radius-\d+/.test(content);
+  });
+  if(bad.length)fail(`全站保持直角风格，以下文件仍包含圆角声明：${bad.join('、')}`);
+  else ok('全站样式与导出模板保持纯直角风格');
 }
 // 代码配色表必须与高亮模块一起按需加载，不能进首屏：
 // 它只在有代码块时才需要，而首屏预算已经很紧。
