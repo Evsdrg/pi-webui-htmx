@@ -62,6 +62,7 @@ const SPACERS = [
 ];
 let spacerEdits = 0;
 let additionEdits = 0;
+let toolListEdits = 0;
 const GOAL_ADDITIONS = [
   {
     path: 'extensions/goal-core-tools.ts',
@@ -159,7 +160,7 @@ for (const name of ['@earendil-works/pi-coding-agent', '@cortexkit/pi-magic-cont
         const target = join?.arguments?.[1];
         if (call?.callee?.name !== 'resolve' || join?.type !== 'CallExpression' || !/^join\d*$/.test(join.callee?.name) || join.arguments?.[0]?.callee?.name !== 'getPackageDir') return;
         assert.equal(target?.value, doc[0], '文档入口的上游结构变化');
-        statSync(doc[1]); // 只读验证参考文档或目录存在，路径与参考检出一致。
+        if (process.env.PI_L10N_SKIP_DOC_STAT !== '1') statSync(doc[1]); // 只读验证参考文档或目录存在，路径与参考检出一致。
         overrides.set(node, `return ${JSON.stringify(doc[1])};`);
         edits.push({ start: node.start, end: node.end, before: source.slice(node.start, node.end), after: `return ${JSON.stringify(doc[1])};` });
         docEdits++;
@@ -183,16 +184,14 @@ for (const name of ['@earendil-works/pi-coding-agent', '@cortexkit/pi-magic-cont
       const after = literal ? JSON.stringify(text) : text.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
       edits.push({ start: node.start, end: node.end, before: source.slice(node.start, node.end), after });
     });
-    // 延续已有的工具清单去重：保持结构化节名，默认不重复声明工具摘要。
-    if (name === '@earendil-works/pi-coding-agent' && (relative === 'dist/core/system-prompt.js' || relative.endsWith('chunk-VEJDBY3O.js'))) {
-      let matched = 0;
+    // 延续已有的工具清单去重：保持结构化节名，默认不重复声明工具摘要（同时覆盖 SDK 与 CLI bundle）。
+    if (name === '@earendil-works/pi-coding-agent' && (relative === 'dist/core/system-prompt.js' || relative.startsWith('dist/bundle/chunks/'))) {
       walk(ast, node => {
         if (node.type !== 'AssignmentExpression' || node.left.type !== 'MemberExpression' || node.left.property.name !== 'tools' || node.right.type !== 'TemplateLiteral') return;
         if (!node.right.quasis.some(part => part.value.cooked?.includes('Additional tools may be available.'))) return;
         edits.push({ start: node.start, end: node.start, before: '', after: '(process.env.PI_ZH_TOOL_LIST === "keep" && (' });
-        edits.push({ start: node.end, end: node.end, before: '', after: '))' }); matched++;
+        edits.push({ start: node.end, end: node.end, before: '', after: '))' }); toolListEdits++;
       });
-      assert.equal(matched, 1, '工具清单赋值结构变化');
     }
     if (!edits.length) continue;
     let patched = source;
@@ -205,6 +204,7 @@ assert.equal(docEdits, 6, 'Pi 文档路径应同时覆盖 SDK 与 CLI 的三处�
 assert.equal(tailEdits, TEMPLATE_TAILS.length * 2, '模板尾段应同时覆盖未打包版本与 CLI bundle');
 assert.equal(spacerEdits, 6, '指导块四个主分支的片段间空格应全部去掉');
 assert.equal(additionEdits, GOAL_ADDITIONS.length, 'goal 新增参数说明应全部命中');
+assert.equal(toolListEdits, 2, '工具清单去重应同时覆盖 SDK 与 CLI bundle');
 const scopedTotal = [...scoped.values()].reduce((n, values) => n + values.size, 0);
 assert.equal(scopedUsed.size, scopedTotal, `goal 的函数限定片段未全部命中：${[...scoped].flatMap(([fn, values]) => [...values.keys()].filter(value => !scopedUsed.has(`${fn}\0${value}`)).map(value => `${fn}: ${value.slice(0, 80)}`)).join('\n')}`);
 writeFileSync(path.join(out, 'patches.json'), JSON.stringify(manifest, null, 2) + '\n');

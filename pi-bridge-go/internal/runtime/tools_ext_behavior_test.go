@@ -152,7 +152,7 @@ func Test工具集扩展写出可执行的正确用法(t *testing.T) {
 	if len(r.PromptGuidelines) != 1 {
 		t.Fatalf("通用收尾准则应只有一条且重复注入不重复: %q", r.PromptGuidelines)
 	}
-	for _, token := range []string{"实际返回的结果", "尚未发起", "待执行", "继续调用"} {
+	for _, token := range []string{"实际返回的结果", "待发起的调用", "待执行", "继续调用"} {
 		if !strings.Contains(r.PromptGuidelines[0], token) {
 			t.Errorf("收尾准则缺少 %q: %q", token, r.PromptGuidelines[0])
 		}

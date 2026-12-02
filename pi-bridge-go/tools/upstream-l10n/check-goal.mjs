@@ -83,7 +83,7 @@ async function childSystemPrompt() {
 }
 add('auditor-system', resources);
 const oracleSource = await readFile(path.join(pkg, 'extensions/goal-oracle.ts'), 'utf8');
-assert(oracleSource.includes('只读的阻塞问题顾问') && oracleSource.includes('结构化建议'), 'Oracle 提示词未中文化');
+assert(oracleSource.includes('以只读方式排查阻塞') && oracleSource.includes('结构化建议'), 'Oracle 提示词未中文化');
 assert(!oracleSource.includes('Never modify files') && !oracleSource.includes('Do not mark the goal'), 'Oracle 仍含易反转的英文边界');
 
 const failures = [];

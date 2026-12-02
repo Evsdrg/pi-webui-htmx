@@ -27,6 +27,9 @@ for (const message of messages) {
 }
 const dynamicPrompt = dynamic.join('\n');
 assert(prompt.includes('Magic Context') && prompt.includes('§N§'), 'MC 指导块或自标记规则丢失');
+assert(prompt.includes('智能体框架文档（'), '应使用「智能体框架文档」');
+assert(!prompt.includes('Pi 文档（') && !prompt.includes('编码智能体框架中运行的编程助手') && !prompt.includes('coding agent harness'), '身份信息或旧「Pi 文档」标题未移除');
+if (process.env.PI_ZH_TOOL_LIST !== 'keep') assert(!prompt.includes('<tools>'), '默认应省略重复的 <tools> 摘要节');
 const failures = [];
 function checkLanguage(text, at) {
   for (const line of text.replace(/<project_instructions\b[^>]*>[\s\S]*?<\/project_instructions>/g, '').split('\n')) {

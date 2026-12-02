@@ -30,10 +30,10 @@ for (const name of Object.keys(translations)) {
 }
 const pi = path.join(root, '@earendil-works/pi-coding-agent/dist');
 const utils = readFileSync(path.join(pi, 'core/compaction/utils.js'), 'utf8');
-assert(utils.includes('你是上下文摘要助手'));
+assert(utils.includes('按指定格式输出结构化摘要'));
 const bundle = readdirSync(path.join(pi, 'bundle/chunks')).filter(f => f.endsWith('.js')).map(f => readFileSync(path.join(pi, 'bundle/chunks', f), 'utf8'));
-assert(bundle.some(s => s.includes('你是上下文摘要助手')), 'CLI bundle 没有摘要译文');
-for (const token of ['自上次实体化以来，新增内容为空', '待摘要的历史 transcript 数据', '结构化重压缩模式仅输出 compartments', '当前配置停用了 dreamer', '这是 historian 草稿']) {
+assert(bundle.some(s => s.includes('按指定格式输出结构化摘要')), 'CLI bundle 没有摘要译文');
+for (const token of ['自上次实体化以来，新增内容为空', '待摘要的历史对话记录', '结构化重压缩模式仅输出 compartments', '当前配置停用了 dreamer', '这是 historian 草稿']) {
   assert(source.includes(token), `MC 动态提示词缺少译文：${token}`);
 }
 assert(!source.includes('NEVER a task for you') && !source.includes('Structural recomp mode:'), 'MC 动态提示词仍含易反转的英文边界');

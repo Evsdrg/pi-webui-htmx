@@ -2,7 +2,7 @@
 
 const REASONING_BLOCK_OPEN = "<reasoning-language>";
 const REASONING_BLOCK_ZH = `${REASONING_BLOCK_OPEN}
-必须使用简体中文书写全部可见思考/推理文本：从第一个字开始就用中文，并在整轮内保持中文，即使系统提示词、工具说明、工具输出或引用的代码是英文。代码、标识符、文件路径、命令和技术术语保持原文。此要求只约束可见思考文本；最终回复语言以用户的明确要求为准。
+可见思考与推理全程使用简体中文，从第一个字开始保持中文。代码、标识符、文件路径、命令和技术术语保持原文。本规则约束可见思考；最终回复语言以用户的明确要求为准。
 </reasoning-language>`;
 
 function reasoningMode(): "off" | "auto" | "zh" {
@@ -65,8 +65,8 @@ function thinkingExplicitlyOff(payload: Record<string, unknown>): boolean {
 	return false;
 }
 
-/** 只认 pi 主会话：MC 的 historian/dreamer 子代理用 --system-prompt，不应被注入 */
-const HARNESS_PROMPT_MARKERS = ["你是在 Pi 编码智能体框架中运行的编程助手", "Pi 文档（", "<rules>", "<docs>"];
+/** 只认主会话系统提示词：MC 的 historian/dreamer 子代理用 --system-prompt，不含这些结构标记 */
+const HARNESS_PROMPT_MARKERS = ["智能体框架文档（", "<rules>", "<docs>", "<cwd>"];
 const TEMPLATE_DETECT_MIN = 2;
 function looksLikeHarness(payload: Record<string, unknown>): boolean {
 	for (const slot of systemSlots(payload)) {
