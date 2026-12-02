@@ -102,7 +102,7 @@ cp "$HOME/.pi/agent/models.json" "$HOME/.local/state/pi-bridge/agent/"
 | `--extensions` | 关 | 加载 Pi 已配置的扩展；即使开启，项目信任策略仍然保持拒绝。**agent 目录已配插件却没开此项时会拒绝启动**（见下） |
 | `--no-extensions` | 关 | 确认本实例有意不加载扩展；仅在 agent 目录已配插件、用于绕过上述启动守卫时才需要 |
 | `--idle-timeout` | `2m` | 空闲工作进程的回收时间 |
-| `--max-workers` / `--max-terminals` | 4 / 4 | 并发上限 |
+| `--max-workers` / `--max-terminals` | 0（不限）/ 4 | 并发上限（`--max-workers` 设为正数且满额时优先回收最久空闲进程） |
 | `--relay` / `--device-id` / `--device-name` | — | 通过云端转发器接入（见下） |
 
 完整列表：`go run ./cmd/pi-bridge --help`。

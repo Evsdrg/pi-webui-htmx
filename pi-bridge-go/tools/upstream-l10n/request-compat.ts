@@ -182,20 +182,32 @@ function systemSlots(payload: Record<string, unknown>): Array<{ get: () => strin
 	return slots;
 }
 
+type ReasoningEntry = {
+	id?: string;
+	/** 仅在 verbatim 模式下保留原始签名 JSON */
+	signature?: string;
+	/** 仅在 content 模式，或签名损坏需回退明文时保留 */
+	plaintext?: string;
+	parsedOk: boolean;
+};
+
 type ReasoningGroup = {
 	model?: unknown;
 	texts: string[];
 	callIds: string[];
-	/** 与 thinking 块一一对应：签名 JSON 字符串 */
-	signatures: string[];
-	/** 与 signatures 一一对应：thinking 明文 */
-	plaintext: string[];
+	entries: ReasoningEntry[];
 };
 
 /** 每会话保留的快照分组上限（超出即丢最旧，防止长会话无限占内存） */
 const REASONING_GROUP_LIMIT = 8192;
 
 const reasoningSnapshots = new Map<string, ReasoningGroup[]>();
+
+export const __testing = {
+	snapshotCount: (sessionKey: string): number => reasoningSnapshots.get(sessionKey)?.length ?? 0,
+	peekSnapshots: (sessionKey: string): ReasoningGroup[] => reasoningSnapshots.get(sessionKey) ?? [],
+	clearSnapshots: (): void => reasoningSnapshots.clear(),
+};
 
 function reasoningPatchDisabled(): boolean {
 	return process.env.PI_RESPONSES_REASONING_RESTORE === "0";
@@ -223,34 +235,55 @@ function reasoningSessionKey(ctx: unknown): string {
 	}
 }
 
-/** context 钩子：抓取 MC 改写之前的 thinking 签名与明文 */
+/** context 钩子：仅为命中目标模型的会话按当前模式抓取最小必要快照 */
 function snapshotReasoning(messages: unknown[], ctx: unknown): void {
 	const model = (ctx as { model?: Record<string, unknown> } | undefined)?.model;
+	const sessionKey = reasoningSessionKey(ctx);
+	// 非目标模型不建快照，切换模型时同步清掉同会话旧快照避免常驻内存。
+	if (!model || !reasoningPatchApplies(model.id)) {
+		reasoningSnapshots.delete(sessionKey);
+		return;
+	}
+	const mode = reasoningPlaintextMode();
 	const groups: ReasoningGroup[] = [];
 	for (const raw of messages) {
 		const message = raw as Record<string, unknown> | undefined;
 		if (!message || message.role !== "assistant" || !Array.isArray(message.content)) continue;
 		// 跨模型时 pi 自己也会把 thinking 降级成 text，这里同步排除
-		if (
-			model &&
-			(message.provider !== model.provider || message.api !== model.api || message.model !== model.id)
-		) {
+		if (message.provider !== model.provider || message.api !== model.api || message.model !== model.id) {
 			continue;
 		}
 		const group: ReasoningGroup = {
 			model: message.model,
 			texts: [],
 			callIds: [],
-			signatures: [],
-			plaintext: [],
+			entries: [],
 		};
 		for (const rawPart of message.content) {
 			const part = rawPart as Record<string, unknown> | undefined;
 			if (!part || typeof part !== "object") continue;
 			if (part.type === "thinking") {
 				if (typeof part.thinkingSignature === "string" && part.thinkingSignature.length > 0) {
-					group.signatures.push(part.thinkingSignature);
-					group.plaintext.push(typeof part.thinking === "string" ? part.thinking : "");
+					let id: string | undefined;
+					let parsedOk = false;
+					try {
+						const parsed = JSON.parse(part.thinkingSignature);
+						if (parsed && typeof parsed === "object") {
+							parsedOk = true;
+							const rawId = (parsed as Record<string, unknown>).id;
+							if (typeof rawId === "string" && rawId.length > 0) id = rawId;
+						}
+					} catch {
+						/* 签名损坏：按需回退明文 */
+					}
+					const rawPlain = typeof part.thinking === "string" ? part.thinking : "";
+					const entry: ReasoningEntry = { parsedOk };
+					if (id !== undefined) entry.id = id;
+					if (mode === "verbatim") entry.signature = part.thinkingSignature;
+					else if (mode === "content" || !parsedOk) {
+						if (rawPlain.length > 0) entry.plaintext = rawPlain;
+					}
+					group.entries.push(entry);
 				}
 			} else if (part.type === "text") {
 				if (typeof part.text === "string" && part.text.length > 0) group.texts.push(part.text);
@@ -258,9 +291,10 @@ function snapshotReasoning(messages: unknown[], ctx: unknown): void {
 				if (typeof part.id === "string" && part.id.length > 0) group.callIds.push(part.id.split("|")[0]);
 			}
 		}
-		if (group.signatures.length > 0) groups.push(group);
+		if (group.entries.length > 0) groups.push(group);
 	}
-	reasoningSnapshots.set(reasoningSessionKey(ctx), groups.slice(-REASONING_GROUP_LIMIT));
+	if (groups.length === 0) reasoningSnapshots.delete(sessionKey);
+	else reasoningSnapshots.set(sessionKey, groups.slice(-REASONING_GROUP_LIMIT));
 }
 
 /**
@@ -293,30 +327,28 @@ function reasoningPlaintextMode(): "verbatim" | "content" | "minimal" {
 }
 
 function buildReasoningItem(
-	group: ReasoningGroup,
-	index: number,
+	entry: ReasoningEntry,
 	mode: "verbatim" | "content" | "minimal",
 ): Record<string, unknown> | null {
-	const text = group.plaintext[index] ?? "";
-	let parsed: Record<string, unknown> | undefined;
-	try {
-		const raw = JSON.parse(group.signatures[index]);
-		if (raw && typeof raw === "object") parsed = raw as Record<string, unknown>;
-	} catch {
-		/* 签名损坏：退化成最小形态 */
-	}
-	const id = typeof parsed?.id === "string" && parsed.id.length > 0 ? parsed.id : undefined;
-	if (mode === "verbatim" && parsed) {
-		const item: Record<string, unknown> = { ...parsed };
-		if (item.type !== "reasoning") item.type = "reasoning";
-		if (item.status === undefined) item.status = "completed";
-		return item;
+	const text = entry.plaintext ?? "";
+	if (mode === "verbatim" && entry.signature) {
+		try {
+			const raw = JSON.parse(entry.signature);
+			if (raw && typeof raw === "object") {
+				const item: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+				if (item.type !== "reasoning") item.type = "reasoning";
+				if (item.status === undefined) item.status = "completed";
+				return item;
+			}
+		} catch {
+			/* 签名损坏：退化成最小形态 */
+		}
 	}
 	const item: Record<string, unknown> = { type: "reasoning", status: "completed" };
-	if (id !== undefined) item.id = id;
+	if (entry.id !== undefined) item.id = entry.id;
 	if (mode === "content" && text.length > 0) item.content = [{ type: "reasoning_text", text }];
 	// minimal：什么都不带；但如果连签名都读不出来，至少把明文带上（否则毫无信息量）
-	if (mode === "minimal" && parsed === undefined && text.length > 0) {
+	if (mode === "minimal" && !entry.parsedOk && text.length > 0) {
 		item.content = [{ type: "reasoning_text", text }];
 	}
 	if (mode === "content" && item.content === undefined) return null;
@@ -361,15 +393,8 @@ function restoreReasoningInput(
 	if (mode === "content") {
 		const plaintextById = new Map<string, string>();
 		for (const group of groups) {
-			for (let i = 0; i < group.signatures.length; i++) {
-				const text = group.plaintext[i] ?? "";
-				if (text.length === 0) continue;
-				try {
-					const id = (JSON.parse(group.signatures[i]) as Record<string, unknown> | null)?.id;
-					if (typeof id === "string" && id.length > 0) plaintextById.set(id, text);
-				} catch {
-					/* 忽略损坏的签名 */
-				}
+			for (const entry of group.entries) {
+				if (entry.id && entry.plaintext) plaintextById.set(entry.id, entry.plaintext);
 			}
 		}
 		for (const raw of input) {
@@ -408,8 +433,8 @@ function restoreReasoningInput(
 	for (const [groupIndex, index] of targets) {
 		const group = groups[groupIndex];
 		const items: Record<string, unknown>[] = [];
-		for (let i = 0; i < group.signatures.length; i++) {
-			const item = buildReasoningItem(group, i, mode);
+		for (const entry of group.entries) {
+			const item = buildReasoningItem(entry, mode);
 			if (item) items.push(item);
 		}
 		if (items.length === 0) continue;
@@ -456,6 +481,9 @@ export default function (pi: any) {
     if (reasoningPatchDisabled()) return;
     try { if (Array.isArray(event.messages)) snapshotReasoning(event.messages, ctx); } catch {}
   });
+  // 同轮重试期间保留快照；回合结束、切换会话或关闭时立即释放，避免空闲期常驻。
+  pi.on("agent_end", (_event: unknown, ctx: unknown) => reasoningSnapshots.delete(reasoningSessionKey(ctx)));
+  pi.on("session_switch", () => reasoningSnapshots.clear());
   pi.on("session_shutdown", () => reasoningSnapshots.clear());
   pi.on("before_provider_request", (event: { payload?: Record<string, unknown> }, ctx: unknown) => {
     const payload = event.payload;

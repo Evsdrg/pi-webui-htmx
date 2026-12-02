@@ -16,6 +16,7 @@
   带插值的短片段按函数或类方法限定替换，每条都有命中断言。
 - `request-compat.ts`：只保留按本轮输入注入中文可见思考要求，以及 Responses 的推理内容恢复。
   沿用既有 `PI_ZH_REASONING`、`PI_RESPONSES_REASONING_*` 开关；它不负责系统提示词翻译。
+  快照仅在匹配模型上按当前模式裁剪字段保存，并在 `agent_end` / `session_switch` / `session_shutdown` 释放。
 - 默认不重复输出 `<tools>` 摘要节；`PI_ZH_TOOL_LIST=keep` 可恢复。结构化节名和 XML 标记不改名。
 - 指令写清适用条件、正确动作与输出范围，避免否定词丢失后形成相反操作。
   执行状态按实际工具结果报告，未发起的调用标为待执行；edit 从 read 原文复制 oldText。
@@ -86,7 +87,7 @@ G="$root/global/v11/$rel/node_modules"     # 传给 apply.mjs 的就是它
 ## 验证
 
 ```sh
-node --test apply.test.mjs style.test.mjs
+node --test apply.test.mjs style.test.mjs request-compat.test.mjs
 node check-branches.mjs /node_modules /path/acorn/dist/acorn.mjs
 node check-background.mjs /node_modules /path/acorn/dist/acorn.mjs
 node check-goal.mjs /node_modules /evidence-parent

@@ -54,7 +54,7 @@ func serve() error {
 	noExtensions := flag.Bool("no-extensions", false, "确认本实例**有意**不加载扩展（agent-dir 已配插件时用于绕过启动守卫）")
 	uiDir := flag.String("ui-dir", "", "pi-webui-htmx 检出目录；为空则禁用 UI 层，只提供 JSON/WS API")
 	idle := flag.Duration("idle-timeout", 2*time.Minute, "空闲工作进程的回收时间")
-	maxWorkers := flag.Int("max-workers", 4, "活跃工作进程上限")
+	maxWorkers := flag.Int("max-workers", 0, "活跃工作进程上限（0 表示不限制并发）")
 	maxTerminals := flag.Int("max-terminals", 4, "并发终端上限")
 	terminalIdle := flag.Duration("terminal-idle", 10*time.Minute, "空闲终端的回收时间")
 	uploadBase := flag.String("upload-base", "/tmp", "上传「固定目标」模式允许的基路径，逗号分隔（落点恒为 <base>/piwebui/<会话id>/）")
@@ -95,8 +95,8 @@ func serve() error {
 			return errors.New("绑定非环回地址时必须显式指定 --public-origin")
 		}
 	}
-	if *idle < time.Second || *maxWorkers < 1 || *maxWorkers > 32 {
-		return errors.New("空闲超时或工作进程上限取值无效")
+	if err := validateWorkerFlags(*idle, *maxWorkers); err != nil {
+		return err
 	}
 
 	policy, err := workspace.New([]string{*root})
@@ -326,6 +326,15 @@ func extensionsGuardError(agentDir string, extensions, noExtensions bool) error 
 	}
 	return fmt.Errorf("agent 目录已配置插件（扩展 %d 个、包 %d 个）但未开扩展："+
 		"加 --extensions 加载，或加 --no-extensions 明确表示本实例不加载插件", exts, pkgs)
+}
+
+// validateWorkerFlags 校验工作进程空闲超时与并发上限参数。
+// maxWorkers == 0 表示不限制并发数量，依靠空闲超时回收闲置进程。
+func validateWorkerFlags(idle time.Duration, maxWorkers int) error {
+	if idle < time.Second || maxWorkers < 0 {
+		return errors.New("空闲超时或工作进程上限取值无效")
+	}
+	return nil
 }
 
 // privateOrOverlay 判断监听地址是否属于「不会路由到公网」的网段：

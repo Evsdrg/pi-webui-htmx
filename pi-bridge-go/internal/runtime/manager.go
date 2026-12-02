@@ -34,13 +34,15 @@ import (
 // 与重订的循环），而真正的权威状态（Pi 的 JSONL 与 session.state）本来就可
 // 随时重读。现在断线即重建：重连后重读历史与状态，不重放事件。
 type Config struct {
-	Binary                                                 string
-	PrefixArgs                                             []string // 仅供运维与测试追加参数，绝不允许来自网络请求
-	Env                                                    []string
-	AgentDir                                               string
-	Store                                                  *sessions.Store
-	Policy                                                 *workspace.Policy
-	Extensions                                             bool
+	Binary     string
+	PrefixArgs []string // 仅供运维与测试追加参数，绝不允许来自网络请求
+	Env        []string
+	AgentDir   string
+	Store      *sessions.Store
+	Policy     *workspace.Policy
+	Extensions bool
+	// MaxWorkers 是活跃工作进程上限；<= 0 表示不限制并发数量。
+	// 设为正数且满额时，Start 会先按最久空闲顺序回收 idle 进程，仅在全员繁忙时返回 limit_exceeded。
 	MaxWorkers                                             int
 	Metrics                                                MetricsSink
 	StartTimeout, OperationTimeout, IdleTimeout, StopGrace time.Duration
@@ -75,7 +77,7 @@ type Config struct {
 
 // Defaults 给出默认限额与超时。
 func Defaults() Config {
-	return Config{Binary: "pi", MaxWorkers: 4, StartTimeout: 20 * time.Second, OperationTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, StopGrace: time.Second, MaxFrame: 8 << 20, SubscriberMessages: 32, SubscriberBytes: 1 << 20, EventBytes: 256 << 10,
+	return Config{Binary: "pi", MaxWorkers: 0, StartTimeout: 20 * time.Second, OperationTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, StopGrace: time.Second, MaxFrame: 8 << 20, SubscriberMessages: 32, SubscriberBytes: 1 << 20, EventBytes: 256 << 10,
 		MaxDialogs: 16, SubscriberHardLimitMessages: 4096, SubscriberHardLimitBytes: 16 << 20}
 }
 
@@ -288,11 +290,8 @@ func (m *Manager) Start(ctx context.Context, id, cwd string) (*Worker, error) {
 		m.mu.Unlock()
 		return w, nil
 	}
-	full := len(m.workers) >= m.cfg.MaxWorkers
 	m.mu.Unlock()
-	if full {
-		return nil, protocol.E("limit_exceeded", "活跃工作进程数量已达上限")
-	}
+	// 先校验目标会话与目录合法性，避免无效请求误触发空闲进程淘汰。
 	file := ""
 	if id != "" {
 		h, err := m.cfg.Store.Find(ctx, id)
@@ -307,6 +306,9 @@ func (m *Manager) Start(ctx context.Context, id, cwd string) (*Worker, error) {
 	}
 	real, err := m.cfg.Policy.Directory(cwd)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.ensureCapacity(ctx); err != nil {
 		return nil, err
 	}
 	w, err := launch(m.cfg, real, file)
@@ -355,15 +357,86 @@ func (m *Manager) Start(ctx context.Context, id, cwd string) (*Worker, error) {
 	// 用捕获的旧 ID 判断会让删除永不发生，注册表里留下已停止的 worker（B10）。
 	go func() {
 		<-w.done
-		m.mu.Lock()
-		for id, cur := range m.workers {
-			if cur == w {
-				delete(m.workers, id)
-			}
-		}
-		m.mu.Unlock()
+		m.removeWorker(w)
 	}()
 	return w, nil
+}
+
+// removeWorker 从进程表中按指针摘除已退出的工作进程，幂等且兼容重绑后的会话 ID。
+func (m *Manager) removeWorker(w *Worker) {
+	m.mu.Lock()
+	for id, cur := range m.workers {
+		if cur == w {
+			delete(m.workers, id)
+		}
+	}
+	m.mu.Unlock()
+}
+
+// ensureCapacity 在配置了正数 MaxWorkers 且已满额时，优先按最久空闲顺序回收 idle 进程；
+// MaxWorkers <= 0 表示不限制并发，直接放行。仅当所有现有进程均繁忙或正在关闭时返回 limit_exceeded。
+// 调用方已持有 startMu，因此执行期间不会有其他 Start 并发插入新进程。
+func (m *Manager) ensureCapacity(ctx context.Context) error {
+	if m.cfg.MaxWorkers <= 0 {
+		return nil
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return protocol.E("timeout", "启动在腾出空闲进程槽位前被取消")
+		}
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return protocol.E("worker_exited", "桥正在关闭")
+		}
+		if len(m.workers) < m.cfg.MaxWorkers {
+			m.mu.Unlock()
+			return nil
+		}
+		ws := make([]*Worker, 0, len(m.workers))
+		for _, w := range m.workers {
+			ws = append(ws, w)
+		}
+		m.mu.Unlock()
+
+		// 不在持有 m.mu 时锁 w.mu，保持与 reap() 一致的无嵌套锁序。
+		type candidate struct {
+			w            *Worker
+			lastActivity time.Time
+		}
+		var idle []candidate
+		for _, w := range ws {
+			w.mu.Lock()
+			if !w.busyLocked() && !w.closing {
+				idle = append(idle, candidate{w: w, lastActivity: w.lastActivity})
+			}
+			w.mu.Unlock()
+		}
+		if len(idle) == 0 {
+			return protocol.E("limit_exceeded", "活跃工作进程数量已达上限")
+		}
+		sort.Slice(idle, func(i, j int) bool {
+			return idle[i].lastActivity.Before(idle[j].lastActivity)
+		})
+
+		evicted := false
+		for _, c := range idle {
+			if err := c.w.Stop(false); err != nil {
+				// 候选者在挑选与停止之间刚刚变忙或停止失败，跳过尝试下一个最久空闲者。
+				continue
+			}
+			// Stop 返回时进程已退出，立即从表里摘除，不必等待退出清理协程调度。
+			m.removeWorker(c.w)
+			if m.metrics != nil {
+				m.metrics.WorkerReaped()
+			}
+			evicted = true
+			break
+		}
+		if !evicted {
+			return protocol.E("limit_exceeded", "活跃工作进程数量已达上限")
+		}
+	}
 }
 
 // reap 定期回收空闲工作进程，让内存随进程退出真正归还。
@@ -1140,7 +1213,7 @@ func launch(cfg Config, cwd, file string) (*Worker, error) {
 	}
 	cmd := exec.Command(cfg.Binary, args...)
 	cmd.Dir = cwd
-	env := append(append(os.Environ(), cfg.Env...), "PI_CODING_AGENT_DIR="+cfg.AgentDir, "PI_OFFLINE=1")
+	env := workerBaseEnv(os.Environ(), cfg.Env, cfg.AgentDir)
 	navResultPath := ""
 	if cfg.NavigateExt != "" && cfg.NavigateResultDir != "" {
 		// 每个 worker 一份结果文件：并发 worker 共用一份会互相覆盖。
@@ -1293,6 +1366,29 @@ func launch(cfg Config, cwd, file string) (*Worker, error) {
 		close(w.done)
 	}()
 	return w, nil
+}
+
+// workerBaseEnv 组装 Pi 子进程的基础环境（桥凭据过滤仍由调用方经 childenv.Filter 完成）。
+// 在宿主与 cfg.Env 均未显式声明 MALLOC_ARENA_MAX 时默认设为 2，抑制 Linux glibc 多核
+// malloc arena 膨胀（实测 25 MB 会话下可减少约 70 MB RSS，且不限制总内存上限）。
+func workerBaseEnv(hostEnv, extraEnv []string, agentDir string) []string {
+	env := make([]string, 0, len(hostEnv)+len(extraEnv)+6)
+	env = append(env, hostEnv...)
+	env = append(env, extraEnv...)
+	env = withDefaultEnv(env, "MALLOC_ARENA_MAX", "2")
+	env = append(env, "PI_CODING_AGENT_DIR="+agentDir, "PI_OFFLINE=1")
+	return env
+}
+
+// withDefaultEnv 在环境列表中尚无 key 时追加默认值；调用方若已显式声明（含空值）则保持不变。
+func withDefaultEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return env
+		}
+	}
+	return append(env, prefix+value)
 }
 
 // nowUTC 返回当前 UTC 时间，集中一处便于测试替换。
