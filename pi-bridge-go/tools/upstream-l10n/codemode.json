@@ -1,0 +1,106 @@
+[
+  {
+    "before": "Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are `await tools.<name>(args)`: the tools you are offered, and the tools and namespaces in the `codemode` section. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type resolves with a value reporting it (check its fields). Only what you `return` or `text()` comes back, so filter, join and count inside the script.",
+    "after": "在沙箱中运行 JavaScript：输入是异步函数的原始函数体，直接写源码。工具通过 `await tools.<name>(args)` 调用，包括提供给你的工具，以及 `codemode` 段列出的工具与命名空间。调用返回 JSON 值；没有输出类型的工具返回文本。失败时抛出异常；声明了输出类型的工具在失败时也可能返回一个报告失败的对象，调用后检查其字段。只有 `return` 或 `text()` 的内容会返回，过滤、拼接与计数都在脚本内完成。"
+  },
+  {
+    "before": "Before first use, `return await api(...)` shows APIs: a namespace (signatures, or its tool names when it is large), tools by name (with their whole documentation), or `{ query: \"what you want to do\", namespace? }` to search. Ask for everything you need in one call; \"…\" marks text cut short.",
+    "after": "首次使用前，用 `return await api(...)` 查看接口：传命名空间（返回其签名，过大时返回其工具名列表）、传工具名（返回完整文档），或传 `{ query: \"what you want to do\", namespace? }` 进行搜索。需要的接口在一次调用里一并查询；\"…\" 表示文本被截短。"
+  },
+  {
+    "before": "Also: `console.log()`, `image(dataUrlOrImageBlock)`, `exit()`, `store(key, value)`/`load(key)` across calls, an optional first line `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`.",
+    "after": "其它：`console.log()`、`image(dataUrlOrImageBlock)`、`exit()`、跨调用保留数据的 `store(key, value)`/`load(key)`，以及可选的首行 `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`。"
+  },
+  {
+    "before": "Tools scripts can call: ",
+    "after": "脚本可调用的工具："
+  },
+  {
+    "before": "Namespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:",
+    "after": "脚本可调用的工具所属命名空间；命名空间是工具的分组，api(\"<namespace>\") 展示其中的工具："
+  },
+  {
+    "before": "\n\ncodemode tool declaration:\n```ts\n",
+    "after": "\n\ncodemode 工具声明：\n```ts\n"
+  },
+  {
+    "before": "a value; `await api(",
+    "after": "一个值；`await api("
+  },
+  {
+    "before": ")` shows its type",
+    "after": ")` 查看其类型"
+  },
+  {
+    "before": "// api() takes tool and namespace names, { query, namespace?, limit? } and { namespace }",
+    "after": "// api() 接受工具名与命名空间名、{ query, namespace?, limit? } 或 { namespace }"
+  },
+  {
+    "before": "// no namespace or tool named \"",
+    "after": "// 没有名为 \""
+  },
+  {
+    "before": "\"; searching instead",
+    "after": "\" 的命名空间或工具，改为搜索"
+  },
+  {
+    "before": "// no namespace named \"",
+    "after": "// 没有名为 \""
+  },
+  {
+    "before": ", called as tools.",
+    "after": "，调用方式为 tools."
+  },
+  {
+    "before": " tools",
+    "after": " 个工具"
+  },
+  {
+    "before": ". Signatures, several names at once: api(",
+    "after": "。一次查询多个名称的签名：api("
+  },
+  {
+    "before": "search: api({ query: \"what you want to do\", namespace: \"",
+    "after": "搜索：api({ query: \"what you want to do\", namespace: \""
+  },
+  {
+    "before": " in ",
+    "after": "，限定命名空间 "
+  },
+  {
+    "before": "// nothing matches \"",
+    "after": "// 没有匹配项 \""
+  },
+  {
+    "before": "// best matches for \"",
+    "after": "// 最佳匹配：\""
+  },
+  {
+    "before": "// full signatures: api(\"<name>\")",
+    "after": "// 完整签名：api(\"<name>\")"
+  },
+  {
+    "before": " (instructions: describeNamespace(\"",
+    "after": "（说明见 describeNamespace(\""
+  },
+  {
+    "before": "searchTools() expects a query string",
+    "after": "searchTools() 需要字符串查询词"
+  },
+  {
+    "before": "searchTools() limit must be a positive integer",
+    "after": "searchTools() 的 limit 需为正整数"
+  },
+  {
+    "before": "searchTools() namespace must be a string",
+    "after": "searchTools() 的 namespace 需为字符串"
+  },
+  {
+    "before": "describeTool() expects a tool name",
+    "after": "describeTool() 需要工具名"
+  },
+  {
+    "before": "describeNamespace() expects a namespace name",
+    "after": "describeNamespace() 需要命名空间名"
+  }
+]

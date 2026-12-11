@@ -8,6 +8,10 @@
     "after": ""
   },
   {
+    "before": "You are powered by the model ",
+    "after": "你由以下模型驱动："
+  },
+  {
     "before": "Available tools:",
     "after": "可用工具："
   },
@@ -370,10 +374,6 @@
   {
     "before": "Optional stable id for the todo",
     "after": "可选：稳定任务 id"
-  },
-  {
-    "before": "Stamp an item on your desk as no longer needed for the work ahead. Not a delete: stamping QUEUES it, the item stays fully readable until Magic Context clears stamped items in one sweep, and the newest tags are protected so stamping recent output is harmless. A cleared item goes to the archive — a recent one leaves a `[dropped §N§]` placeholder, an older one leaves nothing — and `ctx_expand(tag=N)` is the way back. So the question before stamping is not \"have I finished reading this?\" but \"does this need to stay on my desk for what comes next?\" — a file you read and will keep editing stays; the grep that found it goes.\n\nStamp: file reads, search results and tool outputs the work ahead no longer needs; build/test output after you acted on it; repeated or redundant dumps; data written to disk; status/log output that only confirmed what you expected; a large block pasted inside a user message once you have used it.\nKeep: user messages (never stamp one for its directive), your own conversation text, unresolved errors, raw evidence you haven't extracted yet, and outputs whose exact wording may still matter.\n\nLook at each tag before stamping it; never blanket-stamp a range like \"1-50\". Many small targeted stamps beat one sweep. `drop` accepts \"3-5\", \"1,2,9\", \"1-5,8,12-15\".",
-    "after": "标记已提取完信息的内容为可释放。释放只是入队，Magic Context 在合适时机统一清理；清理前完整可读，最新一批受保护延迟清理；清理后归档（较新留 `[dropped §N§]`，较旧归档移除），随时可用 `ctx_expand(tag=N)` 取回。\n\n判断标准：后续步骤是否仍需它留在上下文（继续编辑的文件保留，定位它的 grep 可释放）。\n- 可释放：已提取完信息的文件读取/检索/工具输出、已处理完的构建测试输出、重复输出、已落盘数据、已确认预期的日志、已用完的用户大段粘贴。\n- 应保留：用户要求消息、自身对话文本、待解决错误、待提取原始证据、需核对原文的输出。\n\n释放前逐项确认标记内容，按实际需要小范围精准释放。`drop` 支持 `\"3-5\"`、`\"1,2,9\"`、`\"1-5,8,12-15\"`。"
   },
   {
     "before": "Tag IDs to drop: \"3-5\", \"1,2,9\", \"1-5,8,12-15\".",

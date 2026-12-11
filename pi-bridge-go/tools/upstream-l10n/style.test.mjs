@@ -8,7 +8,7 @@ import { piSummaryTranslations } from './pi-summaries.mjs';
 
 const here = new URL('./', import.meta.url);
 const load = file => JSON.parse(readFileSync(new URL(file, here), 'utf8'));
-const MAIN_SESSION = ['catalog.json', 'mc-guidance.json', 'mc-light.json', 'mc-taxonomy.json', 'extra.json', 'supplement.json', 'mc-dynamic.json', 'goal.json', 'goal-scoped.json'];
+const MAIN_SESSION = ['catalog.json', 'mc-guidance.json', 'mc-light.json', 'mc-taxonomy.json', 'extra.json', 'supplement.json', 'codemode.json', 'mc-dynamic.json', 'goal.json', 'goal-scoped.json'];
 const BACKGROUND = ['mc-background.json', 'historian.json'];
 const proseOf = text => text
   .replace(/```[\s\S]*?```/g, '')
@@ -80,6 +80,28 @@ test('身份开场白已移除，Pi 文档已改名为智能体框架文档', ()
     assert(!item.after.includes('Pi 文档'), `不应残留「Pi 文档」：${item.after}`);
   }
   assert(extra.some(item => item.after.includes('智能体框架文档（')), '应使用「智能体框架文档」');
+});
+test('Pi 1.9 的模型段、codemode 新说明与 api() 帮助有译文，旧版 codemode 词条退场', () => {
+  const before = new Set([...load('catalog.json'), ...load('supplement.json'), ...load('codemode.json')].map(item => item.before));
+  assert(before.has('You are powered by the model '), '<model> 段的身份句应有译文');
+  for (const token of ['Run JavaScript in a sandbox:', 'Before first use, `return await api(...)` shows APIs:', 'Tools scripts can call: ', 'Namespaces of tools scripts can call', 'codemode tool declaration:', 'a value; `await api(']) {
+    assert([...before].some(text => text.includes(token)), `缺少 codemode 新说明：${token}`);
+  }
+  for (const stale of ['Globals:', 'Nested tools:', ' (tools not listed)', ' (some tools not listed)', 'a string', 'a value; `await describeTool(']) {
+    assert(!before.has(stale), `1.7 的 codemode 词条应随上游移除：${stale}`);
+  }
+});
+test('MC 的释放规则与既有调用同批，Historian 只描述自身消息', () => {
+  const guidance = load('mc-guidance.json');
+  for (const key of ['BASE_INTRO', 'BASE_INTRO_LIGHT', 'CTX_REDUCE_DESCRIPTION', 'SUBAGENT_REDUCE_INTRO', 'SUBAGENT_REDUCE_INTRO_LIGHT']) {
+    const text = guidance[key].join('\n');
+    assert(text.includes('同批'), `${key} 应写明与本来就要发起的调用同批`);
+    assert(text.includes('小项保持原样'), `${key} 应写明小项保持原样`);
+  }
+  assert.equal(load('mc-background.json').CURATE_SYSTEM_PROMPT.length, 6, '策展提示词按上游构建函数的模板分成 6 段');
+  const historian = load('historian.json').COMPARTMENT_AGENT_SYSTEM_PROMPT.join('\n');
+  assert(historian.includes('只描述自身消息'), 'Historian 应写明每段只描述自身消息');
+  assert(historian.includes('归入包含该消息的分段'), 'Historian 应写明结果归入包含该消息的分段');
 });
 test('mc-background.json 与 historian.json 保持精简篇幅', () => {
   const bgChars = translated(load('mc-background.json')).reduce((n, s) => n + s.length, 0);

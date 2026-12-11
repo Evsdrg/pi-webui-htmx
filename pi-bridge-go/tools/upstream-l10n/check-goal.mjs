@@ -10,7 +10,8 @@ assert(rootArg, '用法：node check-goal.mjs <node_modules> [证据父目录]')
 const root = path.resolve(rootArg);
 const run = await mkdtemp(path.join(path.resolve(parentArg ?? tmpdir()), 'goal-check-'));
 const pkg = path.join(run, 'package');
-await cp(path.join(root, 'pi-goal-x'), pkg, { recursive: true });
+// 复制时跟随链接：pnpm 布局或合并视图里的包目录是指向实体的链接，Node 不为 node_modules 下的文件剥离类型。
+await cp(path.join(root, 'pi-goal-x'), pkg, { recursive: true, dereference: true });
 await symlink(root, path.join(run, 'node_modules'), 'dir');
 await mkdir(path.join(run, 'workspace/.pi/goals'), { recursive: true });
 await writeFile(path.join(run, 'workspace/.pi/pi-goal-x-settings.json'), JSON.stringify({ stallTimeoutMinutes: 1 }));

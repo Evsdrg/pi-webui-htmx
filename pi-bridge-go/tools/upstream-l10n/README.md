@@ -1,13 +1,15 @@
 # 上游提示词中文补丁
 
-本目录维护 Pi 1.7.0、Magic Context 0.49.93、pi-goal-x 0.35.5 的精确版本补丁。
+本目录维护 Pi 1.9.1（连同它的依赖 `@earendil-works/pi-codemode` 1.9.1）、Magic Context 0.49.132、
+pi-goal-x 0.36.1 的精确版本补丁。
 自然语言在原生模板、工具注册描述和参数说明处翻译，CLI bundle 与 SDK 文件同时覆盖；
 不再在 `before_provider_request` 上逐词扫描整份系统提示词。
 
 ## 覆盖范围与边界
 
-- Pi：默认系统提示词、技能/MCP 引导、内置工具说明、codemode 动态说明、压缩与分支摘要系统指令。
-  文档入口指向 `/opt/helloworld/src-read-only/pi/packages/coding-agent/` 的固定版本参考检出。
+- Pi：默认系统提示词（含点名当前模型的 `<model>` 段）、技能/MCP 引导、内置工具的参数与输出结构说明、
+  `<codemode>` 段与 codemode 工具说明、`api()` 的接口帮助（`pi-codemode` 包与 CLI bundle 里内联的那份副本）、
+  压缩与分支摘要系统指令。文档入口指向 `/opt/helloworld/src-read-only/pi/packages/coding-agent/` 的固定版本参考检出。
 - MC：主会话和子代理指导块、full/light、启停释放/记忆/智能笔记等分支，ctx_* 文案与参数，
   压缩/检索/笔记提醒、动态实体化占位，historian、dreamer 等后台系统指令及转录安全守卫。
   新版 `ctx_memory` 的 action/content/category/ids 均为必填，说明逐 action 给出完整填法。
@@ -16,7 +18,8 @@
   带插值的短片段按函数或类方法限定替换，每条都有命中断言。
 - `request-compat.ts`：只保留按本轮输入注入中文可见思考要求，以及 Responses 的推理内容恢复。
   沿用既有 `PI_ZH_REASONING`、`PI_RESPONSES_REASONING_*` 开关；它不负责系统提示词翻译。
-  快照仅在匹配模型上按当前模式裁剪字段保存，并在 `agent_end` / `session_switch` / `session_shutdown` 释放。
+  快照仅在匹配模型上按当前模式裁剪字段保存，并在 `agent_end` / `session_shutdown` 释放。
+  Pi 没有 `session_switch` 事件：新建、恢复、分叉会话时，旧会话的扩展先收到带原因的 `session_shutdown`。
 - 默认不重复输出 `<tools>` 摘要节；`PI_ZH_TOOL_LIST=keep` 可恢复。结构化节名和 XML 标记不改名。
 - 指令写清适用条件、正确动作与输出范围，避免否定词丢失后形成相反操作。
   执行状态按实际工具结果报告，未发起的调用标为待执行；edit 从 read 原文复制 oldText。
@@ -31,6 +34,8 @@
 ## 生成和应用
 
 生成只接受上述精确版本的**原版**包，需要独立安装的 acorn 8.15.0 与 Node ≥22.19。
+四个包要能从同一个 `node_modules` 根解析（顶层，或 pnpm 的 `.pnpm/node_modules`）；goal-x 用完整的发布包，
+因为补丁同时落到源码和预编译的 `dist/`。
 包下载/依赖安装应在隔离目录进行，不把生产包当构建输入。生成前先回退旧补丁，或重新安装原版。
 
 ```sh
@@ -45,11 +50,14 @@ node apply.mjs /absolute/path/node_modules --reverse
 每个文件以同目录临时文件加 rename 替换，避免原地改写 pnpm 硬链接存储。多个文件之间不构成事务，
 **只能在隔离副本或停止 worker 后应用**；不要向正在运行的包目录打补丁。
 
-全局 Pi 与 agent 的 npm 树通常分开安装，可只处理一个包：
+全局 Pi 与 agent 的 npm 树通常分开安装，可只处理一个包。全局根下要处理两个：`pi-codemode` 是 Pi 的依赖，
+顶层没有它的链接，实际在 `node_modules/.pnpm/node_modules` 下，`apply.mjs` 会自己去那里找。
 
 ```sh
 node apply.mjs /global/node_modules --check @earendil-works/pi-coding-agent
+node apply.mjs /global/node_modules --check @earendil-works/pi-codemode
 node apply.mjs /global/node_modules --apply @earendil-works/pi-coding-agent
+node apply.mjs /global/node_modules --apply @earendil-works/pi-codemode
 ```
 
 `--reverse` 只还原本补丁覆盖的文件，遇到后来改动拒绝覆盖，不还原配置和数据库。
@@ -57,7 +65,9 @@ node apply.mjs /global/node_modules --apply @earendil-works/pi-coding-agent
 ### 在已打补丁的安装上更新
 
 `apply.mjs` 只认清单里的原版或修改后哈希。改了词条重新构建之后，线上文件处于**上一版**的修改后状态，
-直接应用会被拒绝。更新步骤：停桥并确认没有 RPC worker → 用上一版清单 `--reverse` → 用新清单 `--apply`。
+直接应用会被拒绝。更新步骤：停桥并确认没有 RPC worker → 用上一版清单 `--reverse` → 用新清单 `--apply`，
+两步都覆盖清单里的全部包（全局根的 Pi 与 `pi-codemode`、agent 树的 MC 与 goal-x）。
+升级上游版本时，先用旧清单把**旧版本**的文件回退成原版，再升级、再用新清单应用：新装的包是原版，只需 `--apply`。
 所以每次发布都把 `patches.json` 与 `apply.mjs` 归档一份（本机在 `pi-work/deploy/l10n-manifests/`），
 清单被重建覆盖后又没有归档，就只能退回原版。
 
@@ -96,6 +106,12 @@ node check-payload.mjs /path/to/local-captured-payload.json
 unshare -Urn sh -c 'ip link set lo up && exec node offline-rpc.mjs /node_modules /evidence-parent openai-responses'
 # 把准则里的 codemode 示例原样发给真实沙箱，断言它产出 fixture 与原样的 ${HOME}
 OFFLINE_CODEMODE_EXAMPLE=guideline unshare -Urn sh -c '…同上…'
+# <codemode> 段与 api() 帮助：示例扩展包注册仅脚本可调与延迟加载的工具，脚本逐项查询接口并断言输出为中文
+OFFLINE_EXTRA_PACKAGES=$PWD/fixtures/codemode-tools.mjs OFFLINE_CODEMODE_EXAMPLE=api unshare -Urn sh -c '…同上…'
+# 回滚演练：把新版本写出的会话放回会话目录，交给旧版本的 Pi 与 agent 树续跑一轮
+OFFLINE_SESSION_FILE=/path/to/session.jsonl \
+OFFLINE_PACKAGES_DIR=/old/agent/npm/node_modules OFFLINE_SEED_NPM=/old/agent/npm \
+unshare -Urn sh -c '…offline-rpc.mjs <旧版本的全局 node_modules> …'
 # 复核生产布局：Pi 与插件分属两个目录，并带上本地扩展包
 OFFLINE_PACKAGES_DIR=/home/cepvor/.pi/agent/npm/node_modules \
 OFFLINE_EXTRA_PACKAGES=/opt/helloworld/pi-work/pdf-rag-pi \
@@ -114,6 +130,9 @@ unshare -Urn sh -c '…offline-rpc.mjs <全局 node_modules> …'
 `check-payload` 检查**实际装配出的载荷**（系统提示词、插件维护的动态 user/custom 块与工具声明）：
 中文覆盖、已核对的用法和行为说明、文档路径，以及上述两类表述是否残留。Codemode 固定返回类型后缀与主描述分开检查；
 协议结构标记不参与语言判断。它是哨兵而不是完备分类器，混合语言句仍需人工审阅。
+`<codemode>` 段只在存在仅脚本可调、延迟加载或隐藏的工具时出现，所以要用示例扩展包触发；`api()` 的帮助只出现在
+沙箱输出里，由离线脚本直接断言。`OFFLINE_SESSION_FILE` 把会话放回本次运行的会话目录并按会话 id 打开：
+放在目录外的文件会被 Pi 挪进会话目录并另起会话，历史进不了上下文。
 
 `check-goal` 在 `node_modules` 外的临时副本中直接执行目标状态、草稿、压缩恢复、审计器等纯函数，
 同时检查实际生成文本；Oracle 的非导出函数用补丁后源码哨兵核对。这些检查不会创建模型会话。
@@ -131,10 +150,17 @@ unshare -Urn sh -c '…offline-rpc.mjs <全局 node_modules> …'
 升级时重新读取上游模板，用相同离线测试比对，不能改掉版本/哈希检查强行套补丁。
 `mc-guidance.json` 等按模板 quasi 分段，构建器严格检查插值数量，保留表达式原样。
 `surface_condition:` 和简版的相应分隔符被上游用于删掉未启用说明，不能随意改标点。
-按结构定位的三类改动都在 `build.mjs` 里，数量变化会让构建失败：文档入口的三个函数（SDK 与 CLI 各一份）、
-tool_search 说明的尾段、`BASE_INTRO*` 片段间的空格。goal-x 的函数/方法限定片段位于 `goal-scoped.json`，
+按结构定位的改动都在 `build.mjs` 里，数量变化会让构建失败：文档入口的三个函数（SDK 与 CLI 各一份）、
+tool_search 说明的尾段与 codemode 说明的收尾句点（`TEMPLATE_TAILS`）、MCP 服务器清单的省略行、
+`BASE_INTRO*` 片段间的空格。goal-x 的函数/方法限定片段位于 `goal-scoped.json`，
 每条都必须命中；`get_goal` 两个缺失的参数说明由 `GOAL_ADDITIONS` 做精确源码插入。`withoutSmartNoteGuidance` 里有一段形状相同的模板，
 它是裁剪用的搜索串，不属于提示词，改之前先看清所在函数。
+Pi 的 CLI bundle 按内容哈希分 chunk，`build.mjs` 的 `PI_FILES` 列出承载提示词的 chunk；
+词条命中了清单之外的 bundle 文件，构建失败。`codemode.json` 只用于 `pi-codemode` 和 CLI bundle 里内联的那份副本：
+其中的短片段（如 ` in `）在别的包里另有含义。
+goal-x 0.36 起发布包带预编译的 `dist/`，运行时优先加载它。dist 一侧按包内 source map 把字面量对回源码：
+普通字面量按生成位置，模板分段按「整个模板 + 分段序号」；源码里译过的字面量在 dist 里都必须有对应，对不上就构建失败。
+内置工具（`dist/core/tools/`）的 `description` 补丁后须含中文：输出结构的说明只经 `api()` 展示给模型，载荷检查看不到。
 写进准则的代码示例要实际执行：第一版字面 `$` 的示例看起来正确，放进沙箱才发现在 shell 双引号里
 被 bash 展开成了空串。
 新工具/新分支需补译文和实际载荷测试；静态搜索不到旧文案不等于全覆盖。

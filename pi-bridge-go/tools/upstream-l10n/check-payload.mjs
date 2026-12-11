@@ -79,6 +79,15 @@ for (const token of ['实际返回的结果', '待执行', 'oldText 从 read 返
 for (const token of ['省略或传 [] 时搜全部来源', 'primer —— dreamer', 'literal: true', '待合并的记忆属于同一类别', 'action、content、category、ids 每次调用都传', 'write 传空数组', '读取内容：summary 为紧凑摘要', '为 true 时在摘要或完整详情中附上目标历史', 'codemode 脚本内用 `await searchTools(query)`', '/opt/helloworld/src-read-only/pi/packages/coding-agent/docs']) {
   assert(all.includes(token), `实际载荷缺少已核对的行为说明：${token}`);
 }
+// Pi 1.9 的新内容：系统提示词点名当前模型（<model> 段）；codemode 改为先用 api() 查接口，
+// 可调用的工具与命名空间列在 <codemode> 段（有仅脚本可调、延迟加载或隐藏的工具时才出现）。
+for (const token of ['你由以下模型驱动：', '首次使用前，用 `return await api(...)` 查看接口']) {
+  assert(all.includes(token), `实际载荷缺少 Pi 1.9 的译文：${token}`);
+}
+if (prompt.includes('<codemode>')) {
+  assert(all.includes('脚本可调用的工具'), 'codemode 段的说明应已译出');
+  assert(!/Tools scripts can call|Namespaces of tools scripts can call/.test(all), 'codemode 段仍含英文');
+}
 // 项目说明由用户维护，单独成块；这里只约束我们维护的提示词与工具说明。
 const own = all.replace(/<project_instructions\b[^>]*>[\s\S]*?<\/project_instructions>/g, '')
   .replace(/<available_skills>[\s\S]*?<\/available_skills>/g, '')

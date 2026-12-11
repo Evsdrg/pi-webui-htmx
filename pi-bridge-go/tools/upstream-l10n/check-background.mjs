@@ -9,17 +9,40 @@ const { parse } = await import(pathToFileURL(path.resolve(parser)));
 const mc = path.join(root, '@cortexkit/pi-magic-context/dist');
 const source = readFileSync(path.join(mc, 'index.js'), 'utf8');
 const translations = Object.assign({}, ...['mc-background.json', 'historian.json', 'mc-taxonomy.json'].map(file => JSON.parse(readFileSync(new URL(file, import.meta.url)))));
-const declarations = new Map();
-for (const stmt of parse(source, { ecmaVersion: 'latest', sourceType: 'module' }).body) for (const item of stmt.declarations ?? []) if (item.id.type === 'Identifier') declarations.set(item.id.name, item);
+// 插值常量与生成函数可能定义在 index.js，也可能在它导入的其它分块里；按出现顺序索引，index.js 优先。
+const declarations = new Map(), functions = new Map();
+for (const name of ['index.js', ...readdirSync(mc).filter(file => file.endsWith('.js') && file !== 'index.js')]) {
+  const text = name === 'index.js' ? source : readFileSync(path.join(mc, name), 'utf8');
+  for (const stmt of parse(text, { ecmaVersion: 'latest', sourceType: 'module' }).body) {
+    if (stmt.type === 'FunctionDeclaration' && stmt.id?.type === 'Identifier' && !functions.has(stmt.id.name)) functions.set(stmt.id.name, { text, node: stmt });
+    for (const item of stmt.declarations ?? []) if (item.id.type === 'Identifier' && !declarations.has(item.id.name)) declarations.set(item.id.name, { text, node: item });
+  }
+}
 const code = [];
 const seen = new Set();
+function identifiers(node, names = new Set()) {
+  for (const [key, child] of Object.entries(node)) {
+    if (key === 'regex') continue;
+    if (Array.isArray(child)) for (const value of child) identifiers(value, names);
+    else if (child?.type === 'Identifier') names.add(child.name);
+    else if (child && typeof child === 'object') identifiers(child, names);
+  }
+  return names;
+}
 function take(name) {
   if (seen.has(name)) return;
   const item = declarations.get(name); assert(item, `缺少插值常量 ${name}`); seen.add(name);
-  if (item.init.type === 'TemplateLiteral') for (const exp of item.init.expressions) {
+  if (item.node.init.type === 'TemplateLiteral') for (const exp of item.node.init.expressions) {
     assert.equal(exp.type, 'Identifier', `出现非纯变量插值 ${name}`); take(exp.name);
-  } else assert(item.init.type === 'Literal', `出现非纯字面量 ${name}`);
-  code.push(`var ${source.slice(item.start, item.end)};`);
+  } else if (item.node.init.type === 'CallExpression') {
+    // 上游可把系统指令改由构建函数生成（0.49.132 的 CURATE_SYSTEM_PROMPT）：把函数和它引用的常量一并装进沙箱，按原调用求值。
+    const builder = functions.get(item.node.init.callee.name);
+    assert(builder && item.node.init.arguments.every(argument => argument.type === 'Identifier'), `出现非纯字面量 ${name}`);
+    for (const argument of item.node.init.arguments) take(argument.name);
+    for (const ref of identifiers(builder.node.body)) if (declarations.has(ref)) take(ref);
+    code.push(builder.text.slice(builder.node.start, builder.node.end));
+  } else assert(item.node.init.type === 'Literal', `出现非纯字面量 ${name}`);
+  code.push(`var ${item.text.slice(item.node.start, item.node.end)};`);
 }
 for (const name of Object.keys(translations)) take(name);
 const sandbox = {}; vm.createContext(sandbox); vm.runInContext(code.join('\n'), sandbox);

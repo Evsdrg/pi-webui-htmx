@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -32,6 +32,17 @@ test('版本不符时拒绝写入', () => {
   const f = fixture(); writeFileSync(path.join(f.pkg, 'package.json'), JSON.stringify({ version: '1.1.0' }));
   assert.notEqual(f.run('--apply').status, 0);
   assert.equal(readFileSync(path.join(f.pkg, 'a.js'), 'utf8'), f.before);
+});
+test('包只存在于 pnpm 隐藏依赖根时同样能定位', () => {
+  const f = fixture();
+  // pnpm 的传递依赖（如 Pi 1.9 的 pi-codemode）只在 node_modules/.pnpm/node_modules 下有实体，顶层没有链接。
+  const hidden = path.join(f.dir, 'node_modules/.pnpm/node_modules');
+  mkdirSync(hidden, { recursive: true });
+  renameSync(f.pkg, path.join(hidden, 'test-pkg'));
+  assert.equal(f.run('--apply').status, 0);
+  assert.equal(readFileSync(path.join(hidden, 'test-pkg/a.js'), 'utf8'), f.after);
+  assert.equal(f.run('--reverse').status, 0);
+  assert.equal(readFileSync(path.join(hidden, 'test-pkg/a.js'), 'utf8'), f.before);
 });
 test('任意文件漂移时，前面的文件也不写入', () => {
   const f = fixture();

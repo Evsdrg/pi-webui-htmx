@@ -1,6 +1,6 @@
 // 精确版本和哈希双校验；所有文件预检完成后才允许写入。
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, renameSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, realpathSync, statSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -13,7 +13,9 @@ assert(!selected || Object.hasOwn(manifest.packages, selected), '补丁清单中
 const packageRoots = new Map();
 for (const [name, version] of Object.entries(manifest.packages)) {
   if (selected && selected !== name) continue;
-  const packageRoot = realpathSync(path.join(root, name));
+  // pnpm 的传递依赖只在 node_modules/.pnpm/node_modules 下有实体，顶层没有链接（如 Pi 1.9 的 pi-codemode）。
+  const direct = path.join(root, name);
+  const packageRoot = realpathSync(existsSync(path.join(direct, 'package.json')) ? direct : path.join(root, '.pnpm', 'node_modules', name));
   const pkg = JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
   assert.equal(pkg.version, version, `${name} 版本不符，拒绝套用旧补丁`);
   packageRoots.set(name, packageRoot);

@@ -21,7 +21,18 @@ if (process.env.OFFLINE_SEED_WORKSPACE) await cp(process.env.OFFLINE_SEED_WORKSP
 const requests = [];
 // 可选：模拟模型原样发出一段 codemode 脚本，用来验证准则里的示例能在真实沙箱中运行。
 // 取 guideline 时直接读桥内准则的「示例：」后六行，保证被验证的就是模型看到的那段。
+// 取 api 时查询接口、命名空间与工具文档，验证 pi-codemode 的 api() 帮助已中文化；
+// 这段帮助只出现在沙箱输出里，要配合 OFFLINE_EXTRA_PACKAGES=fixtures/codemode-tools.mjs。
 let exampleCode = process.env.OFFLINE_CODEMODE_EXAMPLE ?? '';
+if (exampleCode === 'api') {
+  exampleCode = [
+    'text(await api("nope_xyz"));',
+    'text(await api({ query: "fixture" }));',
+    'text(await api("fixture_ns"));',
+    'text(await api("bash"));',
+    'try { await searchTools(42); } catch (error) { text(String(error)); }',
+  ].join('\n');
+}
 if (exampleCode === 'guideline') {
   const mod = (await import(pathToFileURL(fileURLToPath(new URL('../../internal/runtime/tools-ext.mjs', import.meta.url))).href)).default;
   const handlers = {};
@@ -100,14 +111,21 @@ const config = { language: 'zh', historian: { disable: true }, dreamer: { disabl
 const configPath = process.env.OFFLINE_MC_CONFIG;
 await writeFile(path.join(run, 'config/cortexkit/magic-context.jsonc'), configPath ? await readFile(configPath, 'utf8') : JSON.stringify(config));
 const args = [path.join(runtime, '@earendil-works/pi-coding-agent/dist/bundle/cli.js'), '--mode', 'rpc', '--provider', 'offline', '--model', 'offline-fixture', '--thinking', 'off', '-e', fileURLToPath(new URL('../../internal/runtime/tools-ext.mjs', import.meta.url))];
+let restoredLeaf;
 if (process.env.OFFLINE_SESSION_FILE) {
   const lines = (await readFile(process.env.OFFLINE_SESSION_FILE, 'utf8')).split('\n');
   const header = JSON.parse(lines[0]);
   header.cwd = path.join(run, 'workspace');
   lines[0] = JSON.stringify(header);
-  const restored = path.join(run, 'agent/restored.jsonl');
+  // 放回本次运行工作目录对应的会话目录，再按会话 id 打开（与 Pi 的默认目录规则一致）。
+  // 目录外的文件会被 Pi 挪进会话目录并另起会话，历史进不了上下文；按目录内的文件恢复，
+  // 才能验证旧版本读得懂新版本写出的会话。
+  const directory = `--${header.cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+  const restored = path.join(run, 'agent/sessions', directory, path.basename(process.env.OFFLINE_SESSION_FILE));
+  await mkdir(path.dirname(restored), { recursive: true });
   await writeFile(restored, lines.join('\n'));
-  args.push('--session', restored);
+  args.push('--session', header.id);
+  restoredLeaf = JSON.parse(lines.filter(Boolean).at(-1)).id;
 }
 args.push('-e', fileURLToPath(new URL('./request-compat.ts', import.meta.url)));
 const env = { PATH: process.env.PATH, HOME: path.join(run, 'home'), PI_CODING_AGENT_DIR: path.join(run, 'agent'), XDG_CONFIG_HOME: path.join(run, 'config'), XDG_DATA_HOME: path.join(run, 'data'), XDG_CACHE_HOME: path.join(run, 'cache'), PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', LANG: 'C.UTF-8' };
@@ -151,9 +169,18 @@ try {
   assert(requests.length > 0, '模拟端点未收到载荷');
   if (exampleCode) {
     const outputs = requests.flatMap(item => (item.payload.input ?? []).filter(part => part.type === 'function_call_output').map(part => String(part.output)));
-    assert(outputs.some(output => output.includes('fixture')), `准则示例未在真实沙箱中产出预期输出：${outputs.join('\n').slice(0, 600)}`);
-    assert(outputs.some(output => output.includes('${HOME}')), `字面 $ 示例未得到原样的 \${HOME}：${outputs.filter(output => !output.includes('fixture')).join('\n').slice(0, 300)}`);
-    console.log('codemode 准则示例已在真实沙箱中执行');
+    if (process.env.OFFLINE_CODEMODE_EXAMPLE === 'api') {
+      // 依次是：查无此名的提示与搜索结果、搜索结果、命名空间说明、工具文档里的输出结构说明、检索的参数报错。
+      const help = outputs.join('\n');
+      for (const token of ['没有名为', '没有匹配项', '示例命名空间的使用说明', '合并的 stdout 与 stderr', '保存失败的原因', 'searchTools() 需要字符串查询词']) {
+        assert(help.includes(token), `api() 帮助缺少译文：${token}\n${help.slice(0, 600)}`);
+      }
+      console.log('api() 的报错、搜索、命名空间说明与工具文档均为中文');
+    } else {
+      assert(outputs.some(output => output.includes('fixture')), `准则示例未在真实沙箱中产出预期输出：${outputs.join('\n').slice(0, 600)}`);
+      assert(outputs.some(output => output.includes('${HOME}')), `字面 $ 示例未得到原样的 \${HOME}：${outputs.filter(output => !output.includes('fixture')).join('\n').slice(0, 300)}`);
+      console.log('codemode 准则示例已在真实沙箱中执行');
+    }
   }
   const reply = frames.findLast(frame => frame.type === 'message_end' && frame.message?.role === 'assistant')?.message;
   assert.equal(reply?.stopReason, 'stop', `固定响应未正常完成：${JSON.stringify(reply)}`);
@@ -162,6 +189,8 @@ try {
   assert(text.includes('magic_context') || text.includes('Magic Context'), 'MC 指导块未进入实际载荷');
   assert(text.includes('ctx_reduce') && text.includes('todowrite'), '插件工具未声明');
   const entries = await command('get_entries');
+  // 恢复的会话要原样打开：末尾条目还在，说明加载的是这份历史，而不是另起的新会话。
+  if (restoredLeaf) assert(JSON.stringify(entries).includes(`"id":"${restoredLeaf}"`), '恢复的会话没有进入上下文');
   if (process.env.OFFLINE_GOAL_EXAMPLE === '1') assert(JSON.stringify(entries).includes('pi-goal-live-tails'), '活动目标的缓存保留条目未写入会话');
   await writeFile(path.join(run, 'entries.json'), JSON.stringify(entries));
   console.log(JSON.stringify({ run, api, requests: requests.length, commands: commands.data?.commands?.length, piState: !!state.data, completed: true }));
