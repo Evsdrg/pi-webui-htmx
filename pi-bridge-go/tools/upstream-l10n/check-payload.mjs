@@ -84,6 +84,8 @@ for (const token of ['省略或传 [] 时搜全部来源', 'primer —— dreame
 for (const token of ['你由以下模型驱动：', '首次使用前，用 `return await api(...)` 查看接口']) {
   assert(all.includes(token), `实际载荷缺少 Pi 1.9 的译文：${token}`);
 }
+// model 段的收尾句点应与前半句一致用全角；半角 ")." 说明模板尾段漏改。
+assert(!/<model>\s*你由以下模型驱动：[^\n]*\)\.\s*<\/model>/.test(prompt), '<model> 段仍以半角 ). 收尾');
 if (prompt.includes('<codemode>')) {
   assert(all.includes('脚本可调用的工具'), 'codemode 段的说明应已译出');
   assert(!/Tools scripts can call|Namespaces of tools scripts can call/.test(all), 'codemode 段仍含英文');

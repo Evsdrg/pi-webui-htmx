@@ -12,6 +12,18 @@
     "after": "你由以下模型驱动："
   },
   {
+    "before": "The conversation history before this point was compacted into the following summary:\n\n<summary>\n",
+    "after": "此点之前的对话历史已压缩为以下摘要：\n\n<summary>\n"
+  },
+  {
+    "before": "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n",
+    "after": "以下是本次对话所返回分支的摘要：\n\n<summary>\n"
+  },
+  {
+    "before": " more characters truncated]",
+    "after": " 个字符被截断]"
+  },
+  {
     "before": "Available tools:",
     "after": "可用工具："
   },

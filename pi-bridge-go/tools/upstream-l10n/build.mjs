@@ -78,9 +78,11 @@ const DOC_FUNCTIONS = new Map([
 let docEdits = 0;
 // tool_search 说明的末段：上游是 "`.`"（半角句点），这里补上脚本内的检索方式。
 // codemode 说明的末段同理：文档路径后的收尾句点与别的模板共用，单独换成句号。
+// model 段的收尾 ")." 改成全角句号，与前半句的中文一致。
 const TEMPLATE_TAILS = [
   { prefix: '# Tool discovery', index: 2, from: '`.', text: '`。codemode 脚本内用 `await searchTools(query)` 检索工具。' },
   { prefix: 'When a script does not work as described: ', index: 1, from: '.', text: '。' },
+  { prefix: 'You are powered by the model ', index: 2, from: ').', text: ')。' },
 ];
 let tailEdits = 0;
 // 按首段前缀定位的整句改写。MCP 服务器清单的省略行用 "server" + 条件 "s" 表示复数，

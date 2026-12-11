@@ -65,7 +65,10 @@ function thinkingExplicitlyOff(payload: Record<string, unknown>): boolean {
 	return false;
 }
 
-/** 只认主会话系统提示词：MC 的 historian/dreamer 子代理用 --system-prompt，不含这些结构标记 */
+/** 只认主会话系统提示词：MC 的 historian/dreamer 子代理用 --system-prompt，不含这些结构标记。
+ * 注意 <cwd> 在 1.9.1 起对子代理会话也会追加（buildSystemPromptSections 无条件写入），
+ * 单靠它不足以区分主/子会话；但子代理的自定义提示词没有 <rules>/<docs>/文档标题，
+ * 命中数到不了阈值 2，故不会误判。改动这里前先确认子代理载荷的命中数仍低于阈值。 */
 const HARNESS_PROMPT_MARKERS = ["智能体框架文档（", "<rules>", "<docs>", "<cwd>"];
 const TEMPLATE_DETECT_MIN = 2;
 function looksLikeHarness(payload: Record<string, unknown>): boolean {

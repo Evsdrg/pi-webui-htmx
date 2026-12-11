@@ -151,7 +151,7 @@ unshare -Urn sh -c '…offline-rpc.mjs <全局 node_modules> …'
 `mc-guidance.json` 等按模板 quasi 分段，构建器严格检查插值数量，保留表达式原样。
 `surface_condition:` 和简版的相应分隔符被上游用于删掉未启用说明，不能随意改标点。
 按结构定位的改动都在 `build.mjs` 里，数量变化会让构建失败：文档入口的三个函数（SDK 与 CLI 各一份）、
-tool_search 说明的尾段与 codemode 说明的收尾句点（`TEMPLATE_TAILS`）、MCP 服务器清单的省略行、
+tool_search 说明的尾段、codemode 说明与 model 段的收尾句点（`TEMPLATE_TAILS`）、MCP 服务器清单的省略行、
 `BASE_INTRO*` 片段间的空格。goal-x 的函数/方法限定片段位于 `goal-scoped.json`，
 每条都必须命中；`get_goal` 两个缺失的参数说明由 `GOAL_ADDITIONS` 做精确源码插入。`withoutSmartNoteGuidance` 里有一段形状相同的模板，
 它是裁剪用的搜索串，不属于提示词，改之前先看清所在函数。
