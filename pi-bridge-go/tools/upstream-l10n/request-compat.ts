@@ -481,9 +481,9 @@ export default function (pi: any) {
     if (reasoningPatchDisabled()) return;
     try { if (Array.isArray(event.messages)) snapshotReasoning(event.messages, ctx); } catch {}
   });
-  // 同轮重试期间保留快照；回合结束、切换会话或关闭时立即释放，避免空闲期常驻。
+  // 回合结束、关闭时立即释放，避免空闲期常驻。Pi 切换、新建或 fork 会话时先向旧会话的扩展
+  // 发出 session_shutdown（agent-session-runtime 的 teardownCurrent），由同一个处理器覆盖。
   pi.on("agent_end", (_event: unknown, ctx: unknown) => reasoningSnapshots.delete(reasoningSessionKey(ctx)));
-  pi.on("session_switch", () => reasoningSnapshots.clear());
   pi.on("session_shutdown", () => reasoningSnapshots.clear());
   pi.on("before_provider_request", (event: { payload?: Record<string, unknown> }, ctx: unknown) => {
     const payload = event.payload;

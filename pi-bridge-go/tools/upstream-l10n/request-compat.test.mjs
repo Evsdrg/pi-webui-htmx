@@ -1,6 +1,6 @@
 // request-compat.ts 的内存与行为单测：
 // 验证非目标模型不留快照、minimal 模式不常驻思考明文与加密签名、
-// 同轮重试幂等，以及 agent_end / session_switch 及时释放快照。
+// 同轮重试幂等，以及 agent_end / session_shutdown 及时释放快照。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import compatExt, { __testing } from './request-compat.ts';
@@ -103,13 +103,24 @@ test('minimal 模式仅保留 id 而不常驻大段明文与 encrypted_content�
 
     await h.emit('context', { messages: [makeAssistantMessage('1', 'deepseek-reasoner', bigPlain, sig)] }, makeCtx('s2', 'deepseek-reasoner'));
     assert.equal(__testing.snapshotCount('s2'), 1);
-    await h.emit('session_switch', {}, makeCtx('s2', 'deepseek-reasoner'));
+    // Pi 切换、新建或 fork 会话时，先向旧会话的扩展发出 session_shutdown（agent-session-runtime 的 teardownCurrent）
+    await h.emit('session_shutdown', { type: 'session_shutdown', reason: 'resume' }, makeCtx('s2', 'deepseek-reasoner'));
     assert.equal(__testing.snapshotCount('s2'), 0);
   } finally {
     if (prevMode === undefined) delete process.env.PI_RESPONSES_REASONING_MODE;
     else process.env.PI_RESPONSES_REASONING_MODE = prevMode;
     __testing.clearSnapshots();
   }
+});
+
+test('只订阅 Pi 扩展事件表里存在的事件', () => {
+  const handlers = {};
+  compatExt({ on(name, fn) { (handlers[name] ??= []).push(fn); } });
+  // 取自 Pi 1.9.1 dist/core/extensions/types.d.ts 的 on(event, …) 重载；Pi 没有 session_switch，
+  // 会话切换由旧会话的 session_shutdown 与新会话的 session_start 表示。
+  const piEvents = ['context', 'before_provider_request', 'agent_end', 'session_shutdown'];
+  for (const name of Object.keys(handlers)) assert(piEvents.includes(name), `订阅了 Pi 不发出的事件：${name}`);
+  assert(handlers.session_shutdown, '应通过 session_shutdown 在会话切换时释放快照');
 });
 
 test('content 模式与 verbatim 模式保持既有补回语义，损坏签名时 minimal 回退明文', async () => {
