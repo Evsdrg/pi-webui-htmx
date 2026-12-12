@@ -12,7 +12,7 @@ vi.mock('@/modules/markdown', () => ({
 // 工作段（details.live-group）与正文段（.streaming-text）由 LiveView 交替创建。
 function mount(): HTMLElement {
   const root = document.createElement('div');
-  root.innerHTML = '<div id=live hidden><div id=live-user></div><div id=live-flow></div><p id=live-pending hidden></p></div>';
+  root.innerHTML = '<div id=live hidden><div id=live-user hidden></div><div id=live-flow></div><p id=live-pending hidden></p></div>';
   document.body.append(root);
   return root;
 }
@@ -520,6 +520,22 @@ describe('实时过程摘要与时间线', () => {
     expect(user.textContent).toBe('');
     // 新一轮的真实内容仍在。
     expect(root.querySelector('.streaming-text')?.textContent).toContain('续跑');
+    root.remove();
+  });
+
+  it('刷新后直接恢复思考流不显示初始空用户气泡', () => {
+    const root = mount();
+    const view = new LiveView(root);
+    const user = root.querySelector<HTMLElement>('#live-user')!;
+    // 模板初始态下 parent hidden 会遮挡 user，但它本身却是可见态。
+    // 中途刷新后没有 agent_start 重播，首条 thinking_delta 会直接显示 parent。
+    expect(user.hidden).toBe(true);
+    view.event({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    view.event({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '刷新后的继续思考' } });
+    expect(root.hidden).toBe(false);
+    expect(user.hidden).toBe(true);
+    expect(user.textContent).toBe('');
+    expect(root.querySelector('.live-think')?.textContent).toBe('刷新后的继续思考');
     root.remove();
   });
 });
