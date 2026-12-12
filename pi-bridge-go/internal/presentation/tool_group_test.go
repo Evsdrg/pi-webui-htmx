@@ -74,6 +74,26 @@ func Test相邻同名工具归组(t *testing.T) {
 	}
 }
 
+func Test历史归组保留各次工具调用的成败(t *testing.T) {
+	html, err := testRenderer(t).RenderHistory("s1", sessions.Page{Entries: []json.RawMessage{
+		json.RawMessage(`{"type":"message","id":"u1","message":{"role":"user","content":"检查"}}`),
+		toolResultEntry("t1", "a", "bash", "ok"),
+		json.RawMessage(`{"type":"message","id":"t2","message":{"role":"toolResult","toolCallId":"b","toolName":"bash","isError":true,"content":[{"type":"text","text":"失败"}]}}`),
+		toolResultEntry("t3", "c", "bash", "ok"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html, `class="tool-group" data-ok="false"`) || !strings.Contains(html, `class="tool-group-failed">1 个失败</span>`) {
+		t.Fatalf("组标题应汇总一次失败：%s", html)
+	}
+	for id, ok := range map[string]string{"t1": "true", "t2": "false", "t3": "true"} {
+		if row := blockByEntry(t, html, id); !strings.Contains(row, `data-ok="`+ok+`"`) {
+			t.Errorf("工具调用 %s 应保留 data-ok=%s：%s", id, ok, row)
+		}
+	}
+}
+
 func callIDN(i int) string { return "call_" + string(rune('a'+i)) }
 func outIDN(i int) string  { return "t" + string(rune('a'+i)) }
 

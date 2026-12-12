@@ -331,7 +331,7 @@ func Test对话超时后worker可回收(t *testing.T) {
 	}
 	// 带 timeout 的对话：Pi 会在 30ms 后自行解决。
 	w.injectDialogForTest(t, "dlg-to", `{"type":"extension_ui_request","id":"dlg-to","method":"confirm","title":"等一会","timeout":30}`)
-	if !w.busyLocked() {
+	if !w.Info().Busy {
 		t.Fatal("有待回复对话时 worker 应视为忙")
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -344,7 +344,7 @@ func Test对话超时后worker可回收(t *testing.T) {
 	if _, ok := w.PendingDialog("dlg-to"); ok {
 		t.Fatal("超时对话未被清理")
 	}
-	if w.busyLocked() {
+	if w.Info().Busy {
 		t.Fatal("超时对话清理后 worker 仍视为忙，空闲回收被永久挡住")
 	}
 	// 没有 timeout 字段的对话不能被误清理。
@@ -374,7 +374,7 @@ func Test超大对话事件仍占住对话(t *testing.T) {
 	if _, ok := w.PendingDialog("dlg-big"); !ok {
 		t.Fatal("超大对话事件未登记，Pi 会永久等待回执")
 	}
-	if !w.busyLocked() {
+	if !w.Info().Busy {
 		t.Fatal("超大对话未让 worker 进入等待状态")
 	}
 	// 前端仍应能回复它。
