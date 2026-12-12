@@ -90,7 +90,7 @@ agent 目录确实配了插件时，桥会拒绝启动并明确报错**（不会
 ## 测试
 
 ```bash
-cd pi-bridge-go && go vet ./... && go test -race ./...   # 19 个包
+cd pi-bridge-go && go vet ./... && go test -race ./...   # 21 个包
 cd pi-webui-htmx && pnpm test && pnpm check             # 单测 + 类型 + 产物与契约
 
 # 跨目录契约测试（模板、方法清单与桥的实现对照）需同时指出 UI 包：

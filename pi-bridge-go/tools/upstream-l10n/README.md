@@ -109,6 +109,7 @@ OFFLINE_CODEMODE_EXAMPLE=guideline unshare -Urn sh -c '…同上…'
 # <codemode> 段与 api() 帮助：示例扩展包注册仅脚本可调与延迟加载的工具，脚本逐项查询接口并断言输出为中文
 OFFLINE_EXTRA_PACKAGES=$PWD/fixtures/codemode-tools.mjs OFFLINE_CODEMODE_EXAMPLE=api unshare -Urn sh -c '…同上…'
 # 回滚演练：把新版本写出的会话放回会话目录，交给旧版本的 Pi 与 agent 树续跑一轮
+# offline-session.mjs 核对会话 ID、本轮提问接在原叶节点之后、首个请求带着原分支的历史用户消息
 OFFLINE_SESSION_FILE=/path/to/session.jsonl \
 OFFLINE_PACKAGES_DIR=/old/agent/npm/node_modules OFFLINE_SEED_NPM=/old/agent/npm \
 unshare -Urn sh -c '…offline-rpc.mjs <旧版本的全局 node_modules> …'
