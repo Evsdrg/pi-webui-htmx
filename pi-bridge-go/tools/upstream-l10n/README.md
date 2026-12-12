@@ -97,7 +97,7 @@ G="$root/global/v11/$rel/node_modules"     # 传给 apply.mjs 的就是它
 ## 验证
 
 ```sh
-node --test apply.test.mjs style.test.mjs request-compat.test.mjs
+node --test *.test.mjs
 node check-branches.mjs /node_modules /path/acorn/dist/acorn.mjs
 node check-background.mjs /node_modules /path/acorn/dist/acorn.mjs
 node check-goal.mjs /node_modules /evidence-parent
@@ -132,7 +132,8 @@ unshare -Urn sh -c '…offline-rpc.mjs <全局 node_modules> …'
 协议结构标记不参与语言判断。它是哨兵而不是完备分类器，混合语言句仍需人工审阅。
 `<codemode>` 段只在存在仅脚本可调、延迟加载或隐藏的工具时出现，所以要用示例扩展包触发；`api()` 的帮助只出现在
 沙箱输出里，由离线脚本直接断言。`OFFLINE_SESSION_FILE` 把会话放回本次运行的会话目录并按会话 id 打开：
-放在目录外的文件会被 Pi 挪进会话目录并另起会话，历史进不了上下文。
+放在目录外的文件会被 Pi 挪进会话目录并另起会话，历史进不了上下文。回退演练使用上一步离线运行生成的短会话，
+检查会话 ID、本轮提问到原叶节点的父链，以及首个请求中先后出现的历史提问和本轮提问。
 
 `check-goal` 在 `node_modules` 外的临时副本中直接执行目标状态、草稿、压缩恢复、审计器等纯函数，
 同时检查实际生成文本；Oracle 的非导出函数用补丁后源码哨兵核对。这些检查不会创建模型会话。

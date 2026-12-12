@@ -7,6 +7,7 @@ import { writeFile, readFile, mkdir, mkdtemp, cp } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
+import { assertRestoredSession } from './offline-session.mjs';
 
 const [runtimeArg, rootArg, api = 'openai-responses'] = process.argv.slice(2);
 assert(runtimeArg, '用法：node offline-rpc.mjs <node_modules> [证据父目录] [API]');
@@ -111,10 +112,13 @@ const config = { language: 'zh', historian: { disable: true }, dreamer: { disabl
 const configPath = process.env.OFFLINE_MC_CONFIG;
 await writeFile(path.join(run, 'config/cortexkit/magic-context.jsonc'), configPath ? await readFile(configPath, 'utf8') : JSON.stringify(config));
 const args = [path.join(runtime, '@earendil-works/pi-coding-agent/dist/bundle/cli.js'), '--mode', 'rpc', '--provider', 'offline', '--model', 'offline-fixture', '--thinking', 'off', '-e', fileURLToPath(new URL('../../internal/runtime/tools-ext.mjs', import.meta.url))];
-let restoredLeaf;
+let saved;
 if (process.env.OFFLINE_SESSION_FILE) {
-  const lines = (await readFile(process.env.OFFLINE_SESSION_FILE, 'utf8')).split('\n');
+  const lines = (await readFile(process.env.OFFLINE_SESSION_FILE, 'utf8')).trimEnd().split('\n');
   const header = JSON.parse(lines[0]);
+  assert(header.type === 'session' && header.id && lines.length > 1, '回退演练需要带历史的 Pi 会话');
+  saved = { sessionId: header.id, leafId: JSON.parse(lines.at(-1)).id };
+  assert(saved.leafId, '原会话末条缺少 ID');
   header.cwd = path.join(run, 'workspace');
   lines[0] = JSON.stringify(header);
   // 放回本次运行工作目录对应的会话目录，再按会话 id 打开（与 Pi 的默认目录规则一致）。
@@ -123,9 +127,8 @@ if (process.env.OFFLINE_SESSION_FILE) {
   const directory = `--${header.cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
   const restored = path.join(run, 'agent/sessions', directory, path.basename(process.env.OFFLINE_SESSION_FILE));
   await mkdir(path.dirname(restored), { recursive: true });
-  await writeFile(restored, lines.join('\n'));
+  await writeFile(restored, lines.join('\n') + '\n');
   args.push('--session', header.id);
-  restoredLeaf = JSON.parse(lines.filter(Boolean).at(-1)).id;
 }
 args.push('-e', fileURLToPath(new URL('./request-compat.ts', import.meta.url)));
 const env = { PATH: process.env.PATH, HOME: path.join(run, 'home'), PI_CODING_AGENT_DIR: path.join(run, 'agent'), XDG_CONFIG_HOME: path.join(run, 'config'), XDG_DATA_HOME: path.join(run, 'data'), XDG_CACHE_HOME: path.join(run, 'cache'), PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', LANG: 'C.UTF-8' };
@@ -151,7 +154,8 @@ try {
   const state = await command('get_state');
   const commands = await command('get_commands');
   assert(JSON.stringify(commands).includes('ctx-'), 'MC 命令未注册');
-  await command('prompt', { message: '这是隔离测试，只回复一句中文，不要调用工具。' });
+  const prompt = `[${path.basename(run)}] 这是隔离测试，只回复一句中文，不要调用工具。`;
+  await command('prompt', { message: prompt });
   const deadline = Date.now() + 25000;
   while (!frames.some(f => f.type === 'agent_end') && Date.now() < deadline) await new Promise(r => setTimeout(r, 100));
   assert(frames.some(f => f.type === 'agent_end'), '没有 agent_end');
@@ -189,8 +193,7 @@ try {
   assert(text.includes('magic_context') || text.includes('Magic Context'), 'MC 指导块未进入实际载荷');
   assert(text.includes('ctx_reduce') && text.includes('todowrite'), '插件工具未声明');
   const entries = await command('get_entries');
-  // 恢复的会话要原样打开：末尾条目还在，说明加载的是这份历史，而不是另起的新会话。
-  if (restoredLeaf) assert(JSON.stringify(entries).includes(`"id":"${restoredLeaf}"`), '恢复的会话没有进入上下文');
+  if (saved) assertRestoredSession(saved, state.data.sessionId, entries.data, requests[0].payload, prompt);
   if (process.env.OFFLINE_GOAL_EXAMPLE === '1') assert(JSON.stringify(entries).includes('pi-goal-live-tails'), '活动目标的缓存保留条目未写入会话');
   await writeFile(path.join(run, 'entries.json'), JSON.stringify(entries));
   console.log(JSON.stringify({ run, api, requests: requests.length, commands: commands.data?.commands?.length, piState: !!state.data, completed: true }));
