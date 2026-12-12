@@ -57,9 +57,8 @@ export class EventCursor {
 
   reset(): void { this.epoch = ''; this.seq = 0; }
 }
+// 同一回合的所有正文段、所有思考块各共用一份预算，包含尚未刷新的增量。
 const MAX_LIVE_CHARS = 200_000;
-
-// THINKING_LIMIT 限制思考块的实时字符数，超出部分不再追加。
 const THINKING_LIMIT = 40_000;
 
 // 实时正文段的 markdown 渲染是「节流 + 整段重渲」：marked 解析整段文本，
@@ -219,23 +218,69 @@ export function stripDroppedMarker(value: string): string {
   return value.replace(droppedMarker, '');
 }
 
+// 只给当前段保留 Markdown 源。旧段只记节点与原文长度，超限按先后整段淘汰，
+// 不从富文本反推源，也不因切换消息而重新获得一整份预算。
+class LiveBuffer {
+  private readonly closed = new Map<HTMLElement, number>();
+  private retained = 0;
+  el: HTMLElement | null = null;
+  raw = '';
+  renderedFor = -1;
+  timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly limit: number, private readonly onTrim: () => void) {}
+
+  append(delta: string): boolean {
+    const size = this.raw.length + delta.length;
+    if (this.retained + size > this.limit) {
+      this.onTrim();
+      for (const [node, chars] of this.closed) {
+        this.closed.delete(node);
+        this.retained -= chars;
+        const items = node.parentElement;
+        node.remove();
+        if (items?.classList.contains('live-items') && !items.childElementCount) items.closest('.live-group')?.remove();
+        if (this.retained + size <= this.limit) break;
+      }
+    }
+    if (size <= this.limit) { this.raw += delta; return false; }
+    // 只有当前段本身太长才裁头。窗口滑动后长度可能不变，旧渲染不能再命中。
+    this.raw = delta.length >= this.limit ? delta.slice(-this.limit) : this.raw.slice(size - this.limit) + delta;
+    if (/^[\uDC00-\uDFFF]/.test(this.raw)) this.raw = this.raw.slice(1);
+    this.renderedFor = -1;
+    return true;
+  }
+
+  close(): void {
+    if (!this.el) return;
+    this.cancel();
+    // 上次渲染后又来了增量，切段前先把节流窗口内的尾部补齐。
+    if (this.renderedFor >= 0 && this.renderedFor !== this.raw.length) this.el.textContent = this.raw;
+    const node = this.el.closest<HTMLElement>('.live-think-block') ?? this.el;
+    if (this.raw.length) {
+      this.closed.set(node, this.raw.length);
+      this.retained += this.raw.length;
+    } else node.remove();
+    this.el = null; this.raw = ''; this.renderedFor = -1;
+  }
+
+  cancel(): void { clearTimeout(this.timer); this.timer = undefined; }
+  clear(): void {
+    this.cancel(); this.closed.clear(); this.retained = 0;
+    this.el = null; this.raw = ''; this.renderedFor = -1;
+  }
+}
+
 export class LiveView {
   private frame = 0;
-  // scheduled 与 frame 分开：rAF 回调里会重置 frame，若把 frame 本身当
+  // pending 与 frame 分开：rAF 回调里会重置 frame，若把 frame 本身当
   // 「已排程」标志，同步执行的回调（测试桩/某些实现）会让标志残留，
   // 之后的增量就再也调度不到刷新。
-  private scheduled = false;
-  private chunks = '';
-  private rendered = 0;
-  private truncated = false;
-  private thinkingChars = 0;
+  private pending: LiveBuffer | null = null;
+  private readonly body = new LiveBuffer(MAX_LIVE_CHARS, () => this.showTruncation());
+  private readonly thinking = new LiveBuffer(THINKING_LIMIT, () => this.showTruncation());
+  private truncation: HTMLElement | null = null;
   private thinkingTail = '';
-  // 当前思考块的 markdown 源与「最近一次渲染时的源长度」，语义同正文段：
-  // 渲染后 DOM 里是富文本，不能反读 textContent 当源。
-  private thinkRaw = '';
-  private thinkEl: HTMLPreElement | null = null;
-  private thinkRenderedFor = -1;
-  private thinkTimer: ReturnType<typeof setTimeout> | undefined;
   private previewAt: number | undefined;
   private previewTimer: ReturnType<typeof setTimeout> | undefined;
   // 实时时间线按「工作段 / 正文段」交替：模型会在工具之间穿插正文，
@@ -247,13 +292,6 @@ export class LiveView {
   // 满 3 个时把这几行搬进一个 .tool-group。与桥侧 history 的判据一致：
   // 只聚合同名、思考与正文都是天然分隔符。
   private run: { name: string; rows: HTMLElement[]; group: HTMLDetailsElement | null } | null = null;
-  private text: HTMLElement | null = null;
-  // 当前正文段的原始文本（markdown 源）。DOM 里可能已经是渲染后的 HTML，
-  // 不能反读 textContent 当源——渲染器会把 `**x**` 变成 `<strong>`。
-  private textRaw = '';
-  // mdRenderedFor 是「最近一次成功渲染时的源长度」，-1 表示尚未渲染。
-  private mdRenderedFor = -1;
-  private mdTimer: ReturnType<typeof setTimeout> | undefined;
   // 工具输出的 rAF 合帧：partialResult 可能每个输出块来一次，
   // 逐条写 DOM 在长输出下会造成持续的布局抖动。
   private pendingToolOutput = new Map<HTMLElement, string>();
@@ -269,6 +307,7 @@ export class LiveView {
   event(event: Record<string, unknown>): void {
     if (event.type === 'message_start') {
       this.flush(); this.resetPreview();
+      this.body.close(); this.thinking.close();
     }
     if (event.type === 'message_update') {
       const delta = record(event.assistantMessageEvent);
@@ -286,13 +325,14 @@ export class LiveView {
         this.resetPreview(); this.status('模型请求失败');
         this.append('\n[模型请求失败；完成后查看历史中的错误提示]');
       }
+      this.flush();
     }
   }
   finish(): void {
     this.flush(); this.resetPreview();
     // 收尾补一次渲染：结算提示期间最后一段正文以富文本呈现（随后被历史替换）。
-    clearTimeout(this.mdTimer); this.mdTimer = undefined;
-    void this.renderLiveMarkdown();
+    this.body.cancel();
+    void this.renderMarkdownBlock(this.body);
     if (this.work) { this.work.group.removeAttribute('data-active'); this.status('处理结束，正在读取历史…'); }
     else this.showPending('处理结束，正在读取历史…');
     // 回合结束：把运行中展开的工作段收起。历史渲染接管后过程组本就是折叠的，
@@ -301,9 +341,8 @@ export class LiveView {
     delete this.root.dataset.running;
   }
   clear(): void {
-    this.dispose(); this.rendered = 0; this.truncated = false; this.thinkingChars = 0;
-    this.segment = null; this.work = null; this.text = null; this.textRaw = ''; this.mdRenderedFor = -1;
-    this.thinkEl = null; this.thinkRaw = ''; this.thinkRenderedFor = -1;
+    this.dispose(); this.body.clear(); this.thinking.clear(); this.truncation = null;
+    this.segment = null; this.work = null;
     // run 是「连续同名工具」的候选，持有着上一回合的行引用。
     // 不清掉的话，下一回合的同名工具会往上一回合（已从 DOM 移除）的行里
     // 追加、并把标题算成 ×N——计数越滚越大，组却永远不出现。
@@ -320,16 +359,22 @@ export class LiveView {
     this.root.hidden = true; delete this.root.dataset.running;
   }
   dispose(): void {
-    cancelAnimationFrame(this.frame); this.frame = 0; this.scheduled = false; this.chunks = '';
+    cancelAnimationFrame(this.frame); this.frame = 0; this.pending = null;
     cancelAnimationFrame(this.toolFrame); this.toolFrame = 0; this.toolFlushScheduled = false; this.pendingToolOutput.clear();
-    clearTimeout(this.mdTimer); this.mdTimer = undefined;
-    clearTimeout(this.thinkTimer); this.thinkTimer = undefined;
+    this.body.cancel(); this.thinking.cancel();
     this.resetPreview();
   }
   // flowEl 取时间线容器；测试夹具不带 #live-flow 时退回 root 本身。
   private flowEl(): HTMLElement {
     const flow = this.root.querySelector<HTMLElement>('#live-flow');
     return flow ?? this.root;
+  }
+  private showTruncation(): void {
+    if (this.truncation) return;
+    const note = document.createElement('p'); note.className = 'live-pending';
+    note.textContent = '实时预览已达上限，已省略部分前文，完成后可查看历史。';
+    this.flowEl().prepend(note);
+    this.truncation = note;
   }
   private showPending(value: string): void {
     const el = this.root.querySelector<HTMLElement>('#live-pending');
@@ -353,9 +398,9 @@ export class LiveView {
   }
   // ensureWork 返回当前工作段；当前段是正文（或还没有段）时新开一段。
   private ensureWork(): NonNullable<LiveView['work']> {
+    // 同一帧内也可能是「思考 → 正文 → 思考」，必须先刷出中间的正文。
+    if (this.pending === this.body) this.flush();
     if (this.segment === 'work' && this.work) return this.work;
-    // 先落盘缓冲中的正文：它属于上一段，晚一步就会排到新工具之后。
-    this.flush();
     const flow = this.flowEl();
     this.hidePending();
     const group = document.createElement('details');
@@ -380,9 +425,10 @@ export class LiveView {
     this.work = { group, status, preview, items, tools: 0 };
     return this.work;
   }
-  // ensureText 返回当前正文段；当前段是工作（或还没有段）时新开一段。
-  private ensureText(): HTMLElement {
-    if (this.segment === 'text' && this.text) return this.text;
+  // 遇到工作段或新消息时另起正文段。
+  private ensureText(): void {
+    if (this.segment === 'text' && this.body.el) return;
+    this.body.close();
     // 正文是「模型改变话题」的信号：前后的同名调用不该合并。
     this.breakToolRun();
     const flow = this.flowEl();
@@ -394,9 +440,7 @@ export class LiveView {
     el.className = 'bubble streaming-text markdown';
     flow.append(el);
     this.segment = 'text';
-    this.text = el;
-    this.textRaw = ''; this.mdRenderedFor = -1;
-    return el;
+    this.body.el = el;
   }
   private startTool(event: Record<string, unknown>): void {
     this.root.hidden = false; this.resetPreview();
@@ -540,68 +584,53 @@ export class LiveView {
     }
   }
   private append(delta: string): void {
-    if (!delta || this.truncated) return;
+    if (!delta) return;
     this.root.hidden = false;
-    // 内容一到就收起等待提示：缓冲到下一帧才隐藏会让它多闪一下。
-    this.hidePending();
-    const remaining = MAX_LIVE_CHARS - this.rendered - this.chunks.length;
-    if (delta.length > remaining) {
-      this.chunks += delta.slice(0, Math.max(0, remaining)) + '\n[实时预览已达上限，完成后读取持久历史]'; this.truncated = true;
-    } else this.chunks += delta;
-    if (!this.scheduled) {
-      this.scheduled = true;
-      this.frame = requestAnimationFrame(() => { this.scheduled = false; this.flush(); });
-    }
+    this.ensureText();
+    this.body.append(delta);
+    this.queueFrame(this.body);
+  }
+  private queueFrame(buffer: LiveBuffer): void {
+    if (this.pending === buffer) return;
+    this.flush();
+    this.pending = buffer;
+    this.frame = requestAnimationFrame(() => this.flush());
   }
   private flush(): void {
-    cancelAnimationFrame(this.frame); this.frame = 0; this.scheduled = false;
-    if (!this.chunks) return;
-    const el = this.ensureText();
-    this.textRaw += this.chunks; this.rendered += this.chunks.length; this.chunks = '';
-    // 段尾的丢弃标记与「整段只有空白」都不该显示成气泡（min-height 会留一块空白）。
-    if (this.textRaw.includes('[dropped')) this.textRaw = stripDroppedMarker(this.textRaw);
-    const visible = this.textRaw.trim() !== '';
-    el.hidden = !visible;
-    if (!visible) return;
+    const body = this.pending;
+    if (!body) return;
+    cancelAnimationFrame(this.frame); this.frame = 0; this.pending = null;
+    const el = body.el!;
+    if (body === this.body) {
+      // 段尾的丢弃标记与「整段只有空白」都不该显示成气泡。
+      if (body.raw.includes('[dropped')) body.raw = stripDroppedMarker(body.raw);
+      el.hidden = !body.raw.trim();
+      if (el.hidden) return;
+    }
     // 已渲染过 markdown 的段落保留渲染视图，等下一次节流渲染整体替换——
     // 每帧写回纯文本会让富文本在流式期间反复闪回原始 markdown。
-    if (this.mdRenderedFor < 0 || this.textRaw.length > LIVE_MARKDOWN_LIMIT) el.textContent = this.textRaw;
-    this.scheduleLiveMarkdown();
+    if (body.renderedFor < 0 || body.raw.length > LIVE_MARKDOWN_LIMIT) el.textContent = body.raw;
+    this.scheduleMarkdown(body);
   }
-  private scheduleLiveMarkdown(): void {
-    if (this.mdTimer !== undefined) return;
-    this.mdTimer = setTimeout(() => { this.mdTimer = undefined; void this.renderLiveMarkdown(); }, LIVE_MARKDOWN_INTERVAL_MS);
+  private scheduleMarkdown(buffer: LiveBuffer): void {
+    if (buffer.timer !== undefined || buffer.raw.length > LIVE_MARKDOWN_LIMIT) return;
+    buffer.timer = setTimeout(() => { buffer.timer = undefined; void this.renderMarkdownBlock(buffer); }, LIVE_MARKDOWN_INTERVAL_MS);
   }
-  private async renderMarkdownBlock(
-    target: HTMLElement | null,
-    source: string,
-    renderedFor: number,
-    stillCurrent: () => boolean,
-    reschedule: () => void,
-    markRendered: (length: number) => void,
-  ): Promise<void> {
+  private async renderMarkdownBlock(buffer: LiveBuffer): Promise<void> {
+    const { el: target, raw: source, renderedFor } = buffer;
     if (!target || !target.isConnected) return;
     if (source.length > LIVE_MARKDOWN_LIMIT || !source.trim()) return;
     if (renderedFor === source.length) return;
+    const stillCurrent = () => buffer.el === target && target.isConnected && buffer.raw === source;
     try {
       const { safeMarkdown } = await import('./markdown');
-      if (!stillCurrent()) { reschedule(); return; }
+      if (!stillCurrent()) return;
       const html = await safeMarkdown(source);
-      if (!stillCurrent()) { reschedule(); return; }
+      if (!stillCurrent()) return;
       target.innerHTML = html;
       for (const link of target.querySelectorAll('a')) link.rel = 'noopener noreferrer';
-      markRendered(source.length);
+      buffer.renderedFor = source.length;
     } catch { /* 渲染失败保持纯文本；后续增量会继续走纯文本路径。 */ }
-  }
-  private renderLiveMarkdown(): Promise<void> {
-    const el = this.text;
-    const source = this.textRaw;
-    return this.renderMarkdownBlock(
-      el, source, this.mdRenderedFor,
-      () => this.text === el && !!el?.isConnected && this.textRaw === source,
-      () => this.scheduleLiveMarkdown(),
-      (n) => { this.mdRenderedFor = n; },
-    );
   }
   private appendThinking(delta: string): void {
     if (!delta) return;
@@ -623,32 +652,25 @@ export class LiveView {
     // 每块自带标题行（与历史侧的「思考 · 持续了 N 秒」同构）：此前实时层的
     // 思考正文只是一条无标题的竖线，看起来像「标题丢了」——工作段标题描述的是
     // 整段工作，替每一块思考说话会让人分不清哪段是哪段。
-    let block = work.items.lastElementChild;
-    if (!(block instanceof HTMLDetailsElement) || !block.classList.contains('live-think-block')) {
+    const thinking = this.thinking;
+    let pre = thinking.el;
+    if (!pre || pre.parentElement !== work.items.lastElementChild) {
       if (!delta.trim()) return;
+      this.flush();
+      thinking.close();
       // 新思考块 = 模型改变了思路：前后的同名工具不该合并。
       this.breakToolRun();
-      block = this.createThinkingBlock();
+      const block = this.createThinkingBlock();
+      pre = document.createElement('pre'); pre.className = 'live-think markdown thinking-md'; block.append(pre);
       work.items.append(block);
-      this.thinkEl = null; this.thinkRaw = ''; this.thinkRenderedFor = -1;
+      thinking.el = pre;
     }
-    let pre = this.thinkEl;
-    if (!pre || !pre.isConnected || !block.contains(pre)) {
-      pre = block.querySelector<HTMLPreElement>('.live-think');
-      if (!pre) { pre = document.createElement('pre'); pre.className = 'live-think markdown thinking-md'; block.append(pre); }
-      this.thinkEl = pre; this.thinkRenderedFor = -1;
-    }
-    if (this.thinkingChars >= THINKING_LIMIT) return;
-    const part = delta.slice(0, THINKING_LIMIT - this.thinkingChars);
-    this.thinkingChars += part.length;
-    // 源必须自己留着：渲染后 DOM 里是富文本，反读 textContent 会丢掉 `**` 等记号。
-    this.thinkRaw += part;
-    // 尚未渲染过时按旧路径增量追加文本节点（避免每个 delta 整段重写）；
-    // 已渲染过则保持富文本不动，等节流尾沿整段重渲——与正文段同一策略。
-    if (this.thinkRenderedFor < 0 || this.thinkRaw.length > LIVE_MARKDOWN_LIMIT) {
-      pre.append(document.createTextNode(part));
-    }
-    this.scheduleThinkMarkdown();
+    const rolling = thinking.append(delta);
+    // 首段即使超限也立即显示；已有内容时才需要合帧替换整块。
+    if (rolling && pre.firstChild) { this.queueFrame(thinking); return; }
+    if (this.pending === thinking) return;
+    if (thinking.renderedFor < 0) pre.append(document.createTextNode(rolling ? thinking.raw : delta));
+    this.scheduleMarkdown(thinking);
   }
   // createThinkingBlock 建一个带标题行的思考块，结构与历史模板同构：
   // summary 里是灯泡图标 + 「思考」标签。正文容器挂 markdown 渲染钩子。
@@ -666,20 +688,5 @@ export class LiveView {
     summary.append(icon, label);
     block.append(summary);
     return block;
-  }
-  private scheduleThinkMarkdown(): void {
-    if (this.thinkTimer !== undefined) return;
-    this.thinkTimer = setTimeout(() => { this.thinkTimer = undefined; void this.renderThinkMarkdown(); }, LIVE_MARKDOWN_INTERVAL_MS);
-  }
-  // renderThinkMarkdown 把当前思考块的源整段渲染（节流后的尾沿调用）。
-  private renderThinkMarkdown(): Promise<void> {
-    const el = this.thinkEl;
-    const source = this.thinkRaw;
-    return this.renderMarkdownBlock(
-      el, source, this.thinkRenderedFor,
-      () => this.thinkEl === el && !!el?.isConnected && this.thinkRaw === source,
-      () => this.scheduleThinkMarkdown(),
-      (n) => { this.thinkRenderedFor = n; },
-    );
   }
 }

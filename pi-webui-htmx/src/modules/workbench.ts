@@ -124,7 +124,7 @@ export class Workbench {
   private historyRefreshPending: { leafId: string } | null = null;
   /** renameTarget 是「重命名会话」对话框当前指向的会话 id（空表示未打开）。 */
   private renameTarget = '';
-  private subscribed = '';
+  private subscribed?: { epoch: string; ready: Promise<void> };
   private dialogsLoading = false;
   private dialogsDirty = false;
   private cancelSessionFragments = () => {};
@@ -175,7 +175,7 @@ export class Workbench {
       void this.reconcile().catch((err) => this.fail(err));
     }, { signal });
     this.bridge.addEventListener('disconnected', () => {
-      this.subscribed = ''; this.setConnection(false);
+      this.subscribed = undefined; this.setConnection(false);
       // 有回合在跑时不能说「重连就好」——这一页已经收不到任何事件了。
       // 标成 unreachable，轮询改走退避，界面明说状态未知。
       if (this.run !== 'idle') {
@@ -430,10 +430,13 @@ export class Workbench {
       history.replaceState(null, '', `${location.pathname}?session=${encodeURIComponent(this.sessionId)}`);
     }
     this.cwd = info.cwd;
-    await this.subscribe();
+    const ready = this.subscribe(info.epoch);
+    await ready;
+    if (!activeScope.alive()) return activeScope;
+    if (this.subscribed?.ready !== ready) throw new Error('工作进程已变化，请重试。');
     // 对齐默认设置：命令都固定发往本次启动的会话（失败不阻塞发送）。
-    await this.request('session.set_auto_compaction', { enabled: autoCompaction }, this.sessionId).catch(() => {});
-    await this.request('session.set_auto_retry', { enabled: autoRetry }, this.sessionId).catch(() => {});
+    await this.request('session.set_auto_compaction', { enabled: autoCompaction }, activeScope.sessionId).catch(() => {});
+    await this.request('session.set_auto_retry', { enabled: autoRetry }, activeScope.sessionId).catch(() => {});
     await this.refreshState(activeScope);
     // 启动后立刻取一次统计：上下文用量只有 worker 持有模型时才非空，
     // 等到第一轮 settled 才显示会让用户以为没有这个指标。
@@ -461,29 +464,33 @@ export class Workbench {
   // 若再用 seq 比较，一流式输出就会让刷新永远放弃，模型下拉停留在占位项。
   private async refreshState(scope: Scope = this.scope.current$()): Promise<void> {
     let state: State;
-    try { state = await this.request<State>('session.state'); } catch { return; }
+    try { state = await this.request<State>('session.state', undefined, scope.sessionId); } catch { return; }
     if (!scope.alive()) return;
     if (state.sessionName) this.sessionTitle = state.sessionName;
     this.applyStateModel(state);
     await this.refreshThinking(state.thinkingLevel);
     this.refreshQueueState(state);
   }
-  private async subscribe(): Promise<void> {
-    const id = this.sessionId; if (!id || this.subscribed === id) return;
-    // 归属在发起时固定：等待确认期间切了会话，迟到的确认不得改写
-    // 新会话的游标（U16）——事件帧已由 accept 挡住旧 epoch，
-    // 但确认帧此前没有守卫。
+  private subscribe(epoch = ''): Promise<void> {
+    // 会话 ID 跨空闲回收不变，订阅却只属于一代工作进程。发送和前台核对
+    // 并发时等待同一份确认；换代、切会话或断线后旧确认失效。
+    if (!this.sessionId) return Promise.resolve();
+    if (this.subscribed && (!epoch || this.subscribed.epoch === epoch)) return this.subscribed.ready;
     const scope = this.scope.current$();
-    // 不再发送 epoch/afterSeq：补发已移除，桥不接受也不使用它们
-    // （旧客户端仍可发，桥接受并忽略）。确认里的 epoch/seq 只是
-    // 「这条订阅属于哪个工作进程、从哪里接续」的起点。
-    const ack = await this.request<{ epoch?: string; seq?: number }>('session.subscribe', {}, id);
-    if (ack?.epoch && scope.alive()) this.cursor.begin(ack.epoch, ack.seq ?? 0);
-    if (id === this.sessionId) {
-      this.subscribed = id;
+    const ready: Promise<void> = this.request<{ epoch?: string; seq?: number }>('session.subscribe', {}, scope.sessionId).then(ack => {
+      if (!scope.alive() || this.subscribed?.ready !== ready) return;
+      if (ack?.epoch) {
+        this.subscribed.epoch = ack.epoch;
+        this.cursor.begin(ack.epoch, ack.seq);
+      }
       this.resetBackoff();
       void this.pullExtensionStatus(scope).catch(() => {});
-    }
+    }, err => {
+      if (this.subscribed?.ready === ready) this.subscribed = undefined;
+      throw err;
+    });
+    this.subscribed = { epoch, ready };
+    return ready;
   }
   // pullExtensionStatus 在订阅确认后补齐扩展状态行。
   // 桥把 setStatus 记在 worker 上（B36），所以页面加载、重订阅与
@@ -491,36 +498,13 @@ export class Workbench {
   // 只补本地缺的 key：快照可能比已收到的 WS 增量旧，覆盖会让状态倒退。
   private async pullExtensionStatus(scope: Scope): Promise<void> {
     const data = await this.request<{ epoch?: string; statuses?: Record<string, string> }>('session.ext_status');
-    if (!scope.alive()) return;
+    if (!scope.alive() || (this.subscribed?.epoch && data.epoch !== this.subscribed.epoch)) return;
     for (const [key, value] of Object.entries(record(data.statuses))) {
       const line = text(value).slice(0, 2048);
       if (line && !this.statuses.has(key) && this.statuses.size < 64) this.statuses.set(key, line);
     }
     this.renderExtensions();
   }
-  // resyncFromStream 是「实时流不再可信、必须从持久历史重建」的统一入口。
-  // 两条路径共用它：订阅被桥终止（带 resyncRequired）、事件因体积被省略
-  // （bridge.event_omitted，U15）。补发已移除，所以不再有 resync_required
-  // 分支——订阅本来就不重放事件，断线后的缺口只能靠重读历史补齐。
-  // 只做只读重建：重读历史、重订；绝不重发副作用命令。
-  //
-  // 全部重绘副作用（清实时层、换历史、重订）受合并窗口约束，见 runResync：
-  // 没有它时有一条真实的恶性循环——订阅被反复终止（大会话 / 长任务高频事件
-  // 下浏览器主线程正在忙）→ 立即重读历史并重订 → 主线程又被渲染压住 →
-  // 再次被终止。每一次循环都会把 #turns 整体换入一次，用户看到的是两段
-  // 对话在旧页与新页之间快速来回切换。
-  private resyncFromStream(reason: string): void {
-    if (!this.sessionId) return;
-    // 退订与游标复位是幂等的安全动作，始终执行：窗口合并的是重绘，
-    // 不是「流已断」这个事实。
-    this.subscribed = ''; this.cursor.reset();
-    if (this.resyncDeferred()) return;
-    this.live.clear();
-    this.notice(reason);
-    this.runResync();
-    void this.refreshDialogs().catch((err) => this.fail(err));
-  }
-
   // 合并窗口：首个请求立即执行，随后进入冷却窗；窗口内的重复请求只记
   // 一次「待补」，窗口结束时若仍有积压就再执行一轮。效果是重订节奏被
   // 压到冷却窗一级，给主线程留出消费事件的时间，循环自行消散。
@@ -546,8 +530,7 @@ export class Workbench {
       this.resyncTimer = undefined;
       if (!this.resyncPending) return;
       this.resyncPending = false;
-      // 窗口内积压的请求：补一轮（实时层同样可能已不可信）。
-      this.live.clear();
+      // 补读期间可能已经收到新段落，实时层等回合结算后再交给历史接管。
       this.runResync();
     }, Workbench.RESYNC_COOLDOWN_MS);
   }
@@ -595,31 +578,38 @@ export class Workbench {
     if (this.pollDue === 0 || document.hidden || !this.bridge.connected) return;
     if (Date.now() < this.pollDue) return;
     this.pollDue = 0;
-    void this.reconcile().catch(() => { /* reconcile 内部已把失败反映为 unreachable */ });
+    void this.reconcile().catch(() => {}).finally(() => {
+      // 状态未变时 setRun 不会安排下一次核对。
+      if (!this.pollDue) this.schedulePoll();
+    });
   }
   private async reconcile(): Promise<void> {
     const scope = this.scope.current$();
+    const prior = this.subscribed;
     // 核对失败不再冒泡成一条 toast：它是「这一页暂时看不到状态」，
     // 由 unreachable 状态与提示条表达。往上层抛会让每秒调度器刷出一串弹窗。
     let workers: WorkerInfo[];
     try {
       workers = await this.request<WorkerInfo[]>('worker.list', undefined, '');
     } catch {
-      if (!scope.alive()) return;
+      if (!scope.alive() || prior !== this.subscribed) return;
       this.markUnreachable();
       return;
     }
-    if (!scope.alive()) return;
+    if (!scope.alive() || prior !== this.subscribed) return;
     const worker = workers.find((w) => w.sessionId === this.sessionId);
     if (!worker) {
       // 工作进程不在了：任务不可能还在跑，明确回到就绪。
+      this.subscribed = undefined;
       this.currentModel = undefined; this.modelUnavailable = false; this.renderModel();
       this.clearQueued();
       this.resetBackoff();
       this.setRun('idle'); return;
     }
     this.cwd = worker.cwd;
-    await this.subscribe();
+    const ready = this.subscribe(worker.epoch);
+    await ready;
+    if (!scope.alive() || this.subscribed?.ready !== ready) return;
     // 运行态的权威来源是事件流。读状态期间若运行态已被事件改写，就不要再按快照
     // 回写：刷新页面或切入一个正在输出的会话时，读 state 期间必然有流式事件到达，
     // 早先按 cursor.seq 整体放弃，运行态永远回不到「运行中」——中止按钮不出现，
@@ -634,11 +624,11 @@ export class Workbench {
     try {
       state = await this.request<State>('session.state');
     } catch {
-      if (!scope.alive()) return;
+      if (!scope.alive() || this.subscribed?.ready !== ready) return;
       this.markUnreachable();
       return;
     }
-    if (!scope.alive()) return;
+    if (!scope.alive() || this.subscribed?.ready !== ready) return;
     // 核对成功：退避归零，下一次失败又从最短间隔开始。
     this.resetBackoff();
     const wasBusy = this.run !== 'idle';
@@ -695,7 +685,7 @@ export class Workbench {
     this.cancelSessionFragments();
     this.searchFocus = entryId ? { sessionId: id, entryId, epoch: this.scope.epoch } : undefined;
     if (previous && this.bridge.connected) void this.request('session.unsubscribe', undefined, previous).catch(() => {});
-    this.sessionId = id; this.subscribed = ''; this.cwd = cwd; this.diskSession = !!id && persisted; this.cursor.reset(); this.live.clear();
+    this.sessionId = id; this.subscribed = undefined; this.cwd = cwd; this.diskSession = !!id && persisted; this.cursor.reset(); this.live.clear();
     // 排队消息属于上一个会话：切换后立即清空，新的 queue_update / state 会补上。
     this.clearQueued();
     this.currentModel = undefined; this.historicalModel = undefined; this.modelIntent = undefined; this.modelUnavailable = false;
@@ -926,7 +916,7 @@ export class Workbench {
         // 终止时不得形成高频循环（见 runResync）。
         // 原因只有 queue_full：权威帧积压到硬上限，说明本页已长时间没有
         // 读取事件。带上原因，用户与日志才能对上桥侧那条 WARN。
-        this.subscribed = '';
+        this.subscribed = undefined;
         if (this.run !== 'idle') this.notice(subscriptionClosedNotice(record(message.data).reason));
         if (this.resyncDeferred()) return;
         this.runResync();
@@ -937,14 +927,20 @@ export class Workbench {
     if (!this.cursor.accept(event.epoch, event.seq)) return;
     // 收到权威事件说明实时流已恢复：退避归零，下次失联又从最短间隔重试。
     this.resetBackoff();
-    if (event.event === 'worker.exited') { this.setRun('idle'); return; }
+    if (event.event === 'worker.exited' || (event.event === 'bridge.worker_state' && ['stopped', 'failed'].includes(text(record(event.data).status)))) {
+      this.subscribed = undefined; this.setRun('idle'); return;
+    }
     if (event.event === 'bridge.event_omitted') {
-      // 事件因体积被省略：流的连续性已断，别等到下一次 settled（U15）。
-      this.resyncFromStream('有事件因体积被省略，已重新读取历史以补齐内容。');
+      // 只缺少这一帧：订阅和游标仍有效，重订反而会错过紧随其后的增量。
+      if (this.resyncDeferred()) return;
+      this.notice('有事件因体积被省略，已重新读取历史以补齐内容。');
+      this.runResync();
+      void this.refreshDialogs().catch((err) => this.fail(err));
       return;
     }
     if (event.event !== 'pi.event') return;
     const data = record(event.data);
+    if (!this.subscribed && data.type !== 'agent_settled') return;
     // queue_update 的 steering/followUp 各含**完整队列**：运行中发送的消息
     // 进了队列就从输入框消失，这里据实把它们列出来（只读）。
     if (data.type === 'queue_update') this.setQueued(data);

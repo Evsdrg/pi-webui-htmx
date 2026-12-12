@@ -120,7 +120,12 @@ kbd { font-size:10px; color:var(--text-dim); margin-left:auto; }
 /* 标题行：转圈 + 标题。转圈常驻占位但默认不显示（visibility 而非 display，
    避免出现/消失时标题横向跳动）；只有 .is-running 的行让它转起来。 */
 .session-head { display:flex; align-items:center; gap:6px; min-width:0; }
-.session-spin { flex:none; width:11px; height:11px; border:2px solid var(--border); border-top-color:var(--accent); visibility:hidden; }
+.session-spin {
+  flex:none; width:11px; height:11px; visibility:hidden;
+  /* 遮罩只留下圆环，顶部四分之一用强调色。 */
+  background:conic-gradient(from -45deg, var(--accent) 25%, var(--border) 25%);
+  mask:radial-gradient(circle closest-side, transparent 55%, #000 70% 90%, transparent 100%);
+}
 .session-item.is-running .session-spin { visibility:visible; }
 /* 旋转是「还在进行」的信号，不是装饰；用户要求减少动效时只留静态圆环。 */
 @media (prefers-reduced-motion: no-preference) {
@@ -224,17 +229,16 @@ kbd { font-size:10px; color:var(--text-dim); margin-left:auto; }
 .tool-call .tool-command { color:var(--text); border-left:2px solid var(--border); padding-left:8px; margin-left:1px; }
 .tool-call .tool-output { color:var(--text-muted); }
 /* ==== 聚合组（相邻同名工具） ==== */
-/* 组标题用与单行工具相同的排版，但底色略深：它代表「一批」，不是一次调用。
-   组内成员沿用 .tool-call 的全部样式，只额外缩进一级并加左导线，
-   让「一个组里有哪些次调用」在视觉上成立。 */
+/* 组标题和成员共用工具名、箭头类。组的成败和开合只作用于直属标题，
+   每行工具调用仍按自身的 data-ok 和 open 显示。 */
 .tool-group { font-family:var(--font-mono); font-size:11px; line-height:1.5; }
 .tool-group > summary { display:flex; align-items:center; gap:7px; min-width:0; padding:4px 0; cursor:pointer; list-style:none; }
-.tool-group .tool-name { flex:0 0 auto; color:var(--text); font-family:var(--font-mono); font-size:11px; font-weight:600; }
-.tool-group[data-ok=false] .tool-name { color:var(--danger); }
+.tool-group > summary > .tool-name { flex:0 0 auto; color:var(--text); font-family:var(--font-mono); font-size:11px; font-weight:600; }
+.tool-group[data-ok=false] > summary > .tool-name { color:var(--danger); }
 .tool-group-failed { flex:0 0 auto; color:var(--danger); font-size:11px; }
-.tool-group .tool-chevron { flex:0 0 auto; color:var(--text-dim); opacity:.5; transition:transform .15s ease, opacity .15s ease; }
-.tool-group[open] .tool-chevron { opacity:1; transform:rotate(90deg); }
-.tool-group > summary:hover .tool-chevron { opacity:1; }
+.tool-group > summary > .tool-chevron { flex:0 0 auto; color:var(--text-dim); opacity:.5; transition:transform .15s ease, opacity .15s ease; }
+.tool-group[open] > summary > .tool-chevron { opacity:1; transform:rotate(90deg); }
+.tool-group > summary:hover > .tool-chevron { opacity:1; }
 /* 组内列表：左导线 + 缩进，避免与外层工具行混淆。 */
 .tool-group-body { display:flex; flex-direction:column; gap:2px; margin-left:9px; padding-left:9px; border-left:1px solid var(--border); }
 /* ==== todowrite 任务清单 ==== */

@@ -66,7 +66,7 @@ describe('实时思考增量', () => {
     root.remove();
   });
 
-  it('超过上限后停止追加', () => {
+  it('持续输出时思考全文不超过原有上限', () => {
     const root = mount();
     const view = new LiveView(root);
     view.begin();
@@ -87,6 +87,147 @@ describe('实时思考增量', () => {
     const el = root.querySelector('.live-think')!;
     expect(el.textContent).toBe('z');
     root.remove();
+  });
+});
+
+describe('实时预览截断与续写', () => {
+  function setup() {
+    vi.useFakeTimers();
+    const root = mount().querySelector<HTMLElement>('#live')!;
+    const view = new LiveView(root);
+    view.begin('任务');
+    const send = (type: 'text_delta' | 'thinking_delta', delta: string) => {
+      view.event({ type: 'message_update', assistantMessageEvent: { type, delta } });
+    };
+    const contents = (selector: string) => [...root.querySelectorAll(selector)].map(el => el.textContent ?? '');
+    return { root, view, send, contents };
+  }
+
+  it('同帧正文越过上限后仍保留最新增量，缓冲在下一段思考前落下', () => {
+    const { root, send, contents } = setup();
+    for (let i = 0; i < 5; i++) send('text_delta', 'x'.repeat(50_000));
+    send('text_delta', '正文末尾');
+    send('thinking_delta', '后续思考');
+    const body = contents('.streaming-text').join('');
+    expect(body.slice(-4)).toBe('正文末尾');
+    expect(body.length).toBeLessThanOrEqual(200_000);
+    expect(root.textContent).toContain('上限');
+    expect(contents('.live-think')).toEqual(['后续思考']);
+  });
+
+  it('思考已渲染到上限后，同长度的窗口仍跟随最新内容', async () => {
+    const { send, contents } = setup();
+    send('thinking_delta', 'x'.repeat(40_000));
+    await vi.advanceTimersByTimeAsync(350);
+    for (const tail of ['第一次', '第二次']) {
+      send('thinking_delta', tail);
+      await vi.advanceTimersByTimeAsync(350);
+      const body = contents('.live-think').join('');
+      expect(body.slice(-3)).toBe(tail);
+      expect(body.length).toBeLessThanOrEqual(40_000);
+    }
+  });
+
+  it('持续越过思考上限时，同一帧的小增量不会反复重写整块', () => {
+    const { root, send } = setup();
+    send('thinking_delta', 'x'.repeat(40_000));
+    const pre = root.querySelector('.live-think')!;
+    const setter = vi.spyOn(pre, 'textContent', 'set');
+    for (let i = 0; i < 100; i++) send('thinking_delta', `第${i}步`);
+    vi.advanceTimersByTime(20);
+    expect(pre.textContent?.endsWith('第99步')).toBe(true);
+    expect(setter.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(root.textContent?.match(/预览已达上限/g)).toHaveLength(1);
+  });
+
+  it('首个思考增量就超限时立即显示尾部，不从半个字符开始', () => {
+    const { send, contents } = setup();
+    send('thinking_delta', '𠮷' + '新'.repeat(39_999));
+    const thought = contents('.live-think')[0];
+    expect(thought?.length).toBe(39_999);
+    expect(thought?.[0]).toBe('新');
+  });
+
+  it('同一轮的下一条消息能在工具调用后继续显示思考和正文，不建空思考块', () => {
+    const { view, send, contents } = setup();
+    send('thinking_delta', 'x'.repeat(40_001));
+    send('text_delta', 'y'.repeat(200_001));
+    view.event({ type: 'message_end' });
+    view.event({ type: 'tool_execution_start', toolName: 'read', toolCallId: 'r' });
+    view.event({ type: 'tool_execution_end', toolCallId: 'r', result: { content: '结果' } });
+    view.event({ type: 'message_start', message: { role: 'assistant' } });
+    send('thinking_delta', '继续思考');
+    send('text_delta', '继续回答');
+    vi.advanceTimersByTime(20);
+    expect(contents('.live-think').at(-1)).toBe('继续思考');
+    expect(contents('.streaming-text').at(-1)).toBe('继续回答');
+    expect(contents('.live-think')).not.toContain('');
+    expect(contents('.tool-output')).toEqual(['结果']);
+  });
+
+  it('工作段内两次思考之间的正文即使未到下一帧也必须分段', () => {
+    const { root, send } = setup();
+    send('thinking_delta', '甲');
+    send('text_delta', '乙');
+    send('thinking_delta', '丙');
+    vi.advanceTimersByTime(20);
+    expect([...root.querySelectorAll('.live-think, .streaming-text')].map(el => el.textContent)).toEqual(['甲', '乙', '丙']);
+  });
+
+  it('消息切换不把新思考写进旧块，也不丢掉节流窗口内的末尾增量', async () => {
+    const { view, send, contents } = setup();
+    send('thinking_delta', '甲');
+    await vi.advanceTimersByTimeAsync(350);
+    send('thinking_delta', '乙');
+    view.event({ type: 'message_end' });
+    view.event({ type: 'message_start' });
+    send('thinking_delta', '丙');
+    await vi.advanceTimersByTimeAsync(350);
+    expect(contents('.live-think')).toEqual(['甲乙', '丙']);
+  });
+
+  it('连续多条大消息共用两类上限，不逐条重置预算或累积空工作段', () => {
+    const { root, view, send, contents } = setup();
+    for (let i = 0; i < 20; i++) {
+      view.event({ type: 'message_start' });
+      send('thinking_delta', 'a'.repeat(15_000) + `思考${i}`);
+      send('text_delta', 'b'.repeat(60_000) + `正文${i}`);
+    }
+    vi.advanceTimersByTime(20);
+    const thoughts = contents('.live-think').join('');
+    const texts = contents('.streaming-text').join('');
+    expect(thoughts.slice(-4)).toBe('思考19');
+    expect(texts.slice(-4)).toBe('正文19');
+    expect(thoughts.length).toBeLessThanOrEqual(40_000);
+    expect(texts.length).toBeLessThanOrEqual(200_000);
+    expect(root.querySelectorAll('.live-group').length).toBe(contents('.live-think').length);
+  });
+
+  it('重同步清理丢弃旧缓冲，未收到新的 begin 也能继续显示思考与正文', async () => {
+    const { root, view, send, contents } = setup();
+    send('thinking_delta', 'x'.repeat(40_001));
+    send('text_delta', 'y'.repeat(200_001));
+    view.clear();
+    expect(root.hidden).toBe(true);
+    view.event({ type: 'message_start', message: { role: 'assistant' } });
+    send('thinking_delta', '新思考');
+    expect(root.hidden).toBe(false);
+    expect(root.querySelector<HTMLDetailsElement>('.live-group')?.open).toBe(true);
+    send('text_delta', '新正文');
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(contents('.live-think')).toEqual(['新思考']);
+    expect(contents('.streaming-text')).toEqual(['新正文']);
+    expect(root.textContent).not.toContain('上限');
+  });
+
+  it('首次接入运行中的会话，未经过 begin 直接收到正文也能显示', () => {
+    stubSyncRaf();
+    const root = mount().querySelector<HTMLElement>('#live')!;
+    const view = new LiveView(root);
+    view.event({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '接续正文' } });
+    expect(root.hidden).toBe(false);
+    expect(root.querySelector('.streaming-text')?.textContent).toBe('接续正文');
+    view.dispose();
   });
 });
 

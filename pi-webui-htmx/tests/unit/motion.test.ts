@@ -9,6 +9,16 @@ function declarations(selector: string): string {
 }
 
 describe('轻量动效的样式边界', () => {
+  it('活动会话显示双色空心圆环，仅在未要求减弱动画时旋转', () => {
+    const spin = declarations('.session-spin');
+    expect(spin).toContain('visibility:hidden');
+    expect(spin).toMatch(/conic-gradient\([^;]*var\(--accent\)[^;]*var\(--border\)/);
+    expect(spin).toMatch(/mask:\s*radial-gradient\(circle closest-side,\s*transparent[^;]+transparent/);
+    expect(spin).not.toMatch(/\b(?:border|animation):/);
+    expect(declarations('.session-item.is-running .session-spin')).toContain('visibility:visible');
+    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.session-item\.is-running \.session-spin\s*\{[^}]*animation:session-spin/);
+  });
+
   it('常用控件只过渡颜色，发送按钮可独立反馈按下状态', () => {
     for (const selector of ['.btn', '.icon-btn', '.session-item', '.view-btn', '.tool-item', '.copy-btn']) {
       expect(declarations(selector)).toMatch(/transition:[^;]*background-color/);

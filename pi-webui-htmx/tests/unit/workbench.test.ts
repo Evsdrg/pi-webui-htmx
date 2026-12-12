@@ -1566,13 +1566,106 @@ describe('模型配置的两级树与字段表单', () => {
 });
 
 describe('事件游标的 epoch 归属', () => {
+  it.each(['收到退出事件', '核对时进程已消失', '错过退出事件'])('空闲回收后原会话重新订阅再发送：%s', async (reason) => {
+    const api = workbench as unknown as { send(): Promise<void>; reconcile(): Promise<void> };
+    emit('agent_settled');
+    const original = fake.request.getMockImplementation()!;
+    const order: string[] = [];
+    fake.request.mockImplementation(async (method: string, ...args: unknown[]) => {
+      order.push(method);
+      if (method === 'worker.list') return [];
+      if (method === 'session.subscribe') return { subscribed: true, epoch: 'e1', seq: 0 };
+      return original(method, ...args);
+    });
+    if (reason === '收到退出事件') emitNamed('bridge.worker_state', { status: 'stopped' });
+    if (reason === '核对时进程已消失') await api.reconcile();
+    const input = document.querySelector<HTMLTextAreaElement>('#prompt')!;
+    input.value = '空闲后的提问';
+    await api.send();
+    expect(order.filter(m => m === 'session.prompt')).toHaveLength(1);
+    expect(order.filter(m => m === 'session.subscribe')).toHaveLength(1);
+    expect(order.indexOf('session.subscribe')).toBeLessThan(order.indexOf('session.prompt'));
+    emitRaw('test', 99, { type: 'agent_settled' });
+    expect(document.getElementById('session-state')!.textContent).toBe('运行中');
+    emitRaw('e1', 1, { type: 'agent_start' });
+    emitRaw('e1', 2, { type: 'message_start', message: { role: 'assistant', content: [] } });
+    emitRaw('e1', 3, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '新进程的答复' } });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(document.getElementById('live')!.textContent).toContain('新进程的答复');
+    emitRaw('e1', 4, { type: 'agent_settled' });
+    expect(document.getElementById('session-state')!.textContent).toBe('就绪');
+    input.value = '再问一次';
+    await api.send();
+    expect(order.filter(m => m === 'session.subscribe')).toHaveLength(1);
+  });
+
+  it('前台核对发现同一会话的工作进程已替换时切到新订阅，并忽略旧确认', async () => {
+    const api = workbench as unknown as { subscribe(epoch: string): Promise<void>; reconcile(): Promise<void>; cursor: { epoch: string } };
+    const original = fake.request.getMockImplementation()!;
+    let release!: () => void;
+    let first = true;
+    fake.request.mockImplementation(async (method: string, ...args: unknown[]) => {
+      if (method === 'worker.list') return [{ sessionId: 's1', epoch: 'current', cwd: '/fixture' }];
+      if (method === 'session.subscribe') {
+        if (!first) return { epoch: 'current', seq: 4 };
+        first = false;
+        await new Promise<void>(resolve => { release = resolve; });
+        return { epoch: 'stale', seq: 90 };
+      }
+      return original(method, ...args);
+    });
+    const old = api.subscribe('stale');
+    await api.reconcile();
+    release(); await old;
+    expect(api.cursor.epoch).toBe('current');
+    emitRaw('current', 5, { type: 'agent_start' });
+    expect(document.getElementById('session-state')!.textContent).toBe('运行中');
+  });
+
+  it('活动回合连续两次核对仍在运行后，也能靠下一次核对补齐丢失的结算', async () => {
+    busy = true; emit('agent_start');
+    await vi.advanceTimersByTimeAsync(30_000);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(document.getElementById('session-state')!.textContent).toBe('就绪');
+  });
+
+  it.each(['stopped', 'failed'])('工作进程 %s 后清掉订阅，旧帧不能让界面继续运行', status => {
+    emit('agent_start');
+    emitNamed('bridge.worker_state', { status });
+    expect(document.getElementById('session-state')!.textContent).toBe('就绪');
+    expect((workbench as unknown as { subscribed?: unknown }).subscribed).toBeFalsy();
+    emit('agent_start');
+    expect(document.getElementById('session-state')!.textContent).toBe('就绪');
+  });
+
+  it('前台恢复与发送撞到同一代时等待同一份订阅确认再投递', async () => {
+    const api = workbench as unknown as { reconcile(): Promise<void>; send(): Promise<void> };
+    const original = fake.request.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    fake.request.mockClear().mockImplementation(async (method: string, ...args: unknown[]) => {
+      if (method === 'worker.list') return [{ sessionId: 's1', epoch: 'e1', cwd: '/fixture' }];
+      if (method === 'session.subscribe') { await gate; return { epoch: 'e1', seq: 0 }; }
+      return original(method, ...args);
+    });
+    const recovery = api.reconcile();
+    document.querySelector<HTMLTextAreaElement>('#prompt')!.value = '单次提交';
+    const sending = api.send();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fake.request.mock.calls.filter(([m]) => m === 'session.subscribe')).toHaveLength(1);
+    expect(fake.request.mock.calls.some(([m]) => m === 'session.prompt')).toBe(false);
+    release(); await Promise.all([recovery, sending]);
+    expect(fake.request.mock.calls.filter(([m]) => m === 'session.prompt')).toHaveLength(1);
+  });
+
   // U16：EventCursor 以前接受任意新 epoch 并把 seq 归零，于是上一个 worker
   // 的延迟帧能把游标切回去，旧事件被当成新事件应用。
   it('epoch 只由订阅确认切换，事件流里的旧 epoch 被丢弃', async () => {
     fake.request.mockImplementation(async (method: string) => method === 'session.subscribe' ? { subscribed: true, epoch: 'live-1', seq: 5 } : {});
-    const internal = workbench as unknown as { subscribed: string; subscribe(): Promise<void>; cursor: { epoch: string; seq: number } };
+    const internal = workbench as unknown as { subscribed?: unknown; subscribe(): Promise<void>; cursor: { epoch: string; seq: number } };
     // 初始化流程可能已经订阅过同一会话，直接调 subscribe 会被幂等短路。
-    internal.subscribed = '';
+    internal.subscribed = undefined;
     await internal.subscribe();
     const cursor = internal.cursor;
     expect(cursor.epoch).toBe('live-1');
@@ -1601,8 +1694,8 @@ describe('实时流重同步与迟到回执的会话归属', () => {
       }
       return impl(method, sessionId, params, timeout);
     });
-    const internal = workbench as unknown as { subscribed: string; subscribe(): Promise<void>; cursor: { epoch: string; seq: number }; selectSession(id: string, cwd: string, title: string, push?: boolean, entryId?: string, persisted?: boolean): void };
-    internal.subscribed = '';
+    const internal = workbench as unknown as { subscribed?: unknown; subscribe(): Promise<void>; cursor: { epoch: string; seq: number }; selectSession(id: string, cwd: string, title: string, push?: boolean, entryId?: string, persisted?: boolean): void };
+    internal.subscribed = undefined;
     const stale = internal.subscribe();
     internal.selectSession('s2', '/w2', '另一个会话', false);
     release!();
@@ -1612,8 +1705,8 @@ describe('实时流重同步与迟到回执的会话归属', () => {
 
   // U15：桥明确要求重同步（补发超时）时只重订不够，中间事件已丢。
   it('订阅被关闭且要求重同步时重读历史', async () => {
-    const internal = workbench as unknown as { subscribed: string; diskSession: boolean };
-    internal.diskSession = true; internal.subscribed = 's1';
+    const internal = workbench as unknown as { diskSession: boolean };
+    internal.diskSession = true;
     const ajax = window.htmx.ajax as unknown as ReturnType<typeof vi.fn>;
     ajax.mockClear();
     fake.instance!.dispatchEvent(new CustomEvent('message', { detail: { version: 1, kind: 'control', event: 'bridge.subscription_closed', sessionId: 's1', data: { resyncRequired: true } } }));
@@ -1629,6 +1722,19 @@ describe('实时流重同步与迟到回执的会话归属', () => {
     emitNamed('bridge.event_omitted', { type: 'pi.event', reason: '事件体积超过上限', resyncRequired: true });
     await waitFor(() => expect(ajax).toHaveBeenCalledWith('get', expect.stringContaining('ui/sessions/s1/history'), expect.anything()));
     expect(document.getElementById('connection-notice')!.textContent).toContain('体积');
+  });
+
+  it('超限只缺单帧，保留订阅，合并重读不能抹掉随后到达的新思考', async () => {
+    document.getElementById('live')!.innerHTML = '<div id="live-flow"></div>';
+    busy = true; emit('agent_start');
+    fake.request.mockClear();
+    emitNamed('bridge.event_omitted', { type: 'tool_execution_update' });
+    emitNamed('bridge.event_omitted', { type: 'tool_execution_end' });
+    emit('message_start', { message: { role: 'assistant', content: [] } });
+    emit('message_update', { assistantMessageEvent: { type: 'thinking_delta', delta: '超限后继续分析' } });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(document.getElementById('live')!.textContent).toContain('超限后继续分析');
+    expect(fake.request.mock.calls.some(([method]) => method === 'session.subscribe')).toBe(false);
   });
 
   // 用户实报：点进会话后两段内容快速来回切换、刷新即好。根因之一是
@@ -1711,18 +1817,18 @@ describe('扩展状态行快照', () => {
       if (method === 'session.ext_status') return { epoch: 'e1', statuses: { mc: 'mc: 3 (1%) · idle' } };
       return impl(method, sessionId, params, timeout);
     });
-    const internal = workbench as unknown as { subscribed: string; statuses: Map<string, string>; subscribe(): Promise<void> };
-    internal.subscribed = '';
+    const internal = workbench as unknown as { subscribed?: unknown; statuses: Map<string, string>; subscribe(): Promise<void> };
+    internal.subscribed = undefined;
     await internal.subscribe();
     await waitFor(() => expect(internal.statuses.get('mc')).toBe('mc: 3 (1%) · idle'));
     expect(document.getElementById('ext-status-slot')!.textContent).toContain('mc: 3');
   });
 
   it('快照不覆盖已收到的新状态', async () => {
-    const internal = workbench as unknown as { subscribed: string; statuses: Map<string, string>; subscribe(): Promise<void> };
-    internal.subscribed = '';
+    const internal = workbench as unknown as { subscribed?: unknown; statuses: Map<string, string>; subscribe(): Promise<void> };
     // 先收到一条更新的 WS 增量（同一 key）。
     emit('extension_ui_request', { method: 'setStatus', statusKey: 'mc', statusText: 'mc: 20 (9%) · running' });
+    internal.subscribed = undefined;
     const impl = fake.request.getMockImplementation()!;
     fake.request.mockImplementation(async (method: string, sessionId: string, params?: unknown, timeout?: number) => {
       if (method === 'session.ext_status') return { epoch: 'e1', statuses: { mc: 'mc: 3 (1%) · idle', extra: '额外行' } };
