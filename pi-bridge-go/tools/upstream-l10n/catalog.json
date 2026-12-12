@@ -17,7 +17,7 @@
   },
   {
     "before": "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n",
-    "after": "以下是本次对话所返回分支的摘要：\n\n<summary>\n"
+    "after": "以下是本次对话刚刚离开的分支的摘要：\n\n<summary>\n"
   },
   {
     "before": " more characters truncated]",

@@ -18,6 +18,7 @@ const proseOf = text => text
 const prohibition = /不要|不许|不允许|不应|(?<!该)不该|不得(?!不)|不可(?=[，。；：、\s]|$)|不能(?=[，。；：、把当按对再\s]|$)|绝不|严禁|切勿|\bnever\b|do not|don't|\bmust not\b|\bnot allowed\b/i;
 const fragile = /而不是|而非|不会(?:结束|丢失|拿走|拆分)|不是删除|不存在压缩停顿|无需人为放慢|什么都不搜|不加代码围栏|不提供 Node|不需要先 cd|较旧项不留|什么都不留|不再|不覆盖|尚未|还没/;
 const translated = data => {
+  if (typeof data === 'string') return [data];
   if (Array.isArray(data)) return data.flatMap(translated);
   if (data && typeof data === 'object') {
     if (typeof data.after === 'string') return [data.after];
@@ -103,11 +104,39 @@ test('MC 的释放规则与既有调用同批，Historian 只描述自身消息'
   assert(historian.includes('只描述自身消息'), 'Historian 应写明每段只描述自身消息');
   assert(historian.includes('归入包含该消息的分段'), 'Historian 应写明结果归入包含该消息的分段');
 });
+test('四级压缩提醒与独立提醒均随已有工具调用同批释放', () => {
+  const reminders = load('extra.json').filter(item => item.before.includes('ctx_reduce'));
+  assert.equal(reminders.length, 5);
+  for (const { after } of reminders) {
+    assert.match(after, /同批.*ctx_reduce|ctx_reduce.*同批/);
+    assert.doesNotMatch(after, /立即|现在用|调用前|先用|再继续/);
+  }
+});
 test('mc-background.json 与 historian.json 保持精简篇幅', () => {
   const bgChars = translated(load('mc-background.json')).reduce((n, s) => n + s.length, 0);
   const histChars = translated(load('historian.json')).reduce((n, s) => n + s.length, 0);
-  assert(bgChars <= 6500, `mc-background.json 过长（${bgChars} 字）`);
-  assert(histChars <= 6500, `historian.json 过长（${histChars} 字）`);
+  assert(bgChars > 0 && bgChars <= 6500, `mc-background.json 篇幅异常（${bgChars} 字）`);
+  assert(histChars > 0 && histChars <= 6500, `historian.json 篇幅异常（${histChars} 字）`);
+});
+test('Historian 仅在工作连续服务同一目标时延长分段', () => {
+  const rule = load('historian.json').COMPARTMENT_AGENT_SYSTEM_PROMPT.join('').split('\n').find(line => line.includes('分段只描述自身消息'));
+  assert.match(rule, /仅当.*同一目标.*才.*延/);
+  assert.match(rule, /切换.*归入包含该消息的分段/);
+  assert.match(rule, /例如.*评审已通过/);
+});
+test('策展提示词中四条操作示例各自闭合行内代码', () => {
+  const parts = load('mc-background.json').CURATE_SYSTEM_PROMPT;
+  for (let i = 0; i < 4; i++) {
+    assert(parts[i].endsWith('- `') && parts[i + 1].startsWith('`：'), `第 ${i + 1} 条操作的反引号未配对`);
+  }
+});
+test('分支摘要指向刚离开的分支，保留摘要起始标记', () => {
+  const entry = load('catalog.json').find(item => item.before.includes('a branch that this conversation came back from'));
+  assert.match(entry.after, /刚.*离开.*分支.*\n\n<summary>\n$/);
+});
+test('指定的命名空间不存在时保留对象类型', () => {
+  const entry = load('codemode.json').find(item => item.before === '// no namespace named "');
+  assert.match(entry.after, /命名空间.*"$/);
 });
 test('MC 的标记与工具编号含义保留', () => {
   const mc = load('mc-guidance.json');

@@ -28,6 +28,8 @@ let exampleCode = process.env.OFFLINE_CODEMODE_EXAMPLE ?? '';
 if (exampleCode === 'api') {
   exampleCode = [
     'text(await api("nope_xyz"));',
+    'text(await api({ namespace: "missing_ns" }));',
+    'text(await api({ query: "fixture", namespace: "missing_search_ns" }));',
     'text(await api({ query: "fixture" }));',
     'text(await api("fixture_ns"));',
     'text(await api("bash"));',
@@ -174,9 +176,11 @@ try {
   if (exampleCode) {
     const outputs = requests.flatMap(item => (item.payload.input ?? []).filter(part => part.type === 'function_call_output').map(part => String(part.output)));
     if (process.env.OFFLINE_CODEMODE_EXAMPLE === 'api') {
-      // 依次是：查无此名的提示与搜索结果、搜索结果、命名空间说明、工具文档里的输出结构说明、检索的参数报错。
+      // 分别核对普通名称、指定命名空间、限定命名空间的搜索和有效搜索。
       const help = outputs.join('\n');
-      for (const token of ['没有名为', '没有匹配项', '示例命名空间的使用说明', '合并的 stdout 与 stderr', '保存失败的原因', 'searchTools() 需要字符串查询词']) {
+      for (const token of ['没有名为', '没有匹配项', '找不到命名空间 "missing_ns"', '找不到命名空间 "missing_search_ns"',
+        '最佳匹配："fixture"', 'tools.fixture_script_only(', 'tools.fixture_deferred(', '示例命名空间的使用说明',
+        '合并的 stdout 与 stderr', '保存失败的原因', 'searchTools() 需要字符串查询词']) {
         assert(help.includes(token), `api() 帮助缺少译文：${token}\n${help.slice(0, 600)}`);
       }
       console.log('api() 的报错、搜索、命名空间说明与工具文档均为中文');

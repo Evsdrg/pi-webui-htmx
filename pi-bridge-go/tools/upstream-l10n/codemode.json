@@ -45,7 +45,7 @@
   },
   {
     "before": "// no namespace named \"",
-    "after": "// 没有名为 \""
+    "after": "// 找不到命名空间 \""
   },
   {
     "before": ", called as tools.",
